@@ -78,6 +78,7 @@ const SERVER_ROUTE_SEGMENTS = new Set([
   '_icons',
   '_mcp',
   '_oauth',
+  '_plugins',
   '_render',
   '_scim',
   '_site',
@@ -122,7 +123,7 @@ const SESSION_COOKIE = 'wikiSession'
  * Nothing on this list may read the session: it sees a requester with none. `sitemap.xml` is absent
  * for that reason — a restricted site's maintenance hook decides from the session whether to answer it.
  */
-const SESSIONLESS_ROUTE_SEGMENTS = new Set(['_assets', '_blocks', '_icons', '_site'])
+const SESSIONLESS_ROUTE_SEGMENTS = new Set(['_assets', '_blocks', '_icons', '_plugins', '_site'])
 const SESSIONLESS_ROOT_FILES = new Set(['/favicon.ico', '/robots.txt'])
 
 function isSessionlessUrl(urlPath: string): boolean {
@@ -987,6 +988,7 @@ async function initHTTPServer() {
 
   app.register(import('./api/index.ts'), { prefix: '/_api' })
   app.register(import('./controllers/blocks.ts'), { prefix: '/_blocks' })
+  app.register(import('./controllers/plugins.ts'), { prefix: '/_plugins' })
   app.register(import('./controllers/collab.ts'), { prefix: '/_collab' })
   app.register(import('./controllers/csp.ts'), { prefix: '/_csp' })
   app.register(import('./controllers/files.ts'), { prefix: '/_files' })

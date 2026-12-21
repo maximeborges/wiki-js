@@ -1,4 +1,4 @@
-import type { FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyRequest } from 'fastify'
 
 import { normalizePagePath } from '../helpers/common.ts'
 import { resolveLink } from '../helpers/pageLinks.ts'
@@ -14,8 +14,9 @@ import type { TreeOrderBy } from '../models/tree.ts'
 import { mayKnowOfPage, mayOnPage, pagePermissionsFor, unpublishedFor } from './pages.ts'
 
 /**
- * The request half of plugins: the context a handler is handed, the display-read rule, and the
- * re-reading of what a transformer answers. The rules themselves are in `helpers/plugins.ts`.
+ * The request half of plugins: the context a handler is handed, the display-read rule, the
+ * re-reading of what a transformer answers, and the routes -- a plugin's own read-only queries. The
+ * rules themselves are in `helpers/plugins.ts`.
  */
 
 /**
@@ -675,3 +676,73 @@ export function validateWithPlugins(
     log
   )
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------------------------------
+
+async function routes(app: FastifyInstance) {
+  /**
+   * RUN A PLUGIN QUERY
+   */
+  app.get<{
+    Params: { siteId: string; key: string; name: string }
+    Querystring: Record<string, string>
+  }>(
+    '/sites/:siteId/plugins/:key/queries/:name',
+    {
+      config: {
+        scope: 'pages:read'
+      },
+      schema: {
+        summary: 'Run a plugin query',
+        description:
+          "A read-only question a plugin's own interface element asks its server half -- with the context every handler gets, bound to the requester, and only for a display read (`X-Wiki-Display: 1`). The query string is handed to the query as it is. 404 for a plugin, or a query, the site does not run; 502 where the query failed or timed out.",
+        tags: ['Plugins'],
+        params: {
+          type: 'object',
+          properties: {
+            siteId: { type: 'string', format: 'uuid' },
+            key: { type: 'string', maxLength: 50 },
+            name: { type: 'string', maxLength: 50 }
+          },
+          required: ['siteId', 'key', 'name']
+        },
+        querystring: { type: 'object', additionalProperties: { type: 'string' } },
+        response: {
+          200: {
+            type: 'object',
+            properties: { result: {} },
+            additionalProperties: false
+          }
+        }
+      }
+    },
+    async (req, reply) => {
+      const { siteId, key, name } = req.params
+      const entry = WIKI.models.plugins.activeFor(siteId).find((it) => it.plugin.key === key)
+      const query = entry?.plugin.module?.queries?.[name]
+      if (!entry || !query || !isDisplayRead(req)) {
+        return reply.notFound('This plugin query does not exist.')
+      }
+      const locale = isActiveLocale(siteId, req.query.locale) ? req.query.locale : null
+      const result = await runHandler(
+        key,
+        `query:${name}`,
+        () => query({ ...req.query }, pluginContext(req, siteId, locale, entry)),
+        log
+      )
+      if (result === undefined) {
+        return reply.code(502).send({
+          ok: false,
+          error: 'pluginQueryFailed',
+          statusCode: 502,
+          message: 'The plugin query failed.'
+        })
+      }
+      return { result }
+    }
+  )
+}
+
+export default routes

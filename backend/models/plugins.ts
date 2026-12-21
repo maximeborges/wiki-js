@@ -166,6 +166,10 @@ class Plugins {
     return [...this.plugins.values()]
   }
 
+  get(key: string): LoadedPlugin | null {
+    return this.plugins.get(key) ?? null
+  }
+
   /** A loaded plugin's settings, parsed as every module's props are. Empty for one not loaded. */
   propsOf(key: string): Record<string, ModuleProp> {
     return (this.plugins.get(key)?.props ?? {}) as Record<string, ModuleProp>
@@ -272,6 +276,19 @@ class Plugins {
         }
       ])
     )
+  }
+
+  /**
+   * What the interface needs of a site's enabled plugins: their elements and strings. Never their
+   * settings, which are the server's: a plugin's element is handed what it needs as data by the core.
+   */
+  publicListFor(siteId: string) {
+    return this.activeFor(siteId).map(({ plugin }) => ({
+      key: plugin.key,
+      version: plugin.definition!.version,
+      elements: plugin.definition!.elements,
+      strings: plugin.strings
+    }))
   }
 }
 

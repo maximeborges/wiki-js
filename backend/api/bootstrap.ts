@@ -57,6 +57,39 @@ async function routes(app: FastifyInstance) {
                 description:
                   'Every installed locale, named and coded as this wiki refers to it. None of it can be worked out from a code alone: the short forms depend on which other locales exist, and an administrator can override either. Sent here because the locale selector needs it to label itself on the first paint.',
                 items: { $ref: 'Locale#' }
+              },
+              plugins: {
+                type: 'array',
+                description:
+                  "The plugins this site runs, in the order it runs them: the interface elements each brings, by the place it mounts them, and its interface strings. Never their settings, which are the server's.",
+                items: {
+                  type: 'object',
+                  properties: {
+                    key: { type: 'string' },
+                    version: { type: 'string' },
+                    elements: {
+                      type: 'object',
+                      additionalProperties: {
+                        type: 'object',
+                        properties: {
+                          tag: { type: 'string' },
+                          module: { type: 'string' },
+                          hash: {
+                            type: 'string',
+                            description: "A hash of the module's bytes, which its URL carries."
+                          }
+                        }
+                      }
+                    },
+                    strings: {
+                      type: 'object',
+                      additionalProperties: {
+                        type: 'object',
+                        additionalProperties: { type: 'string' }
+                      }
+                    }
+                  }
+                }
               }
             }
           }
@@ -91,7 +124,8 @@ async function routes(app: FastifyInstance) {
         flags: WIKI.models.flags.getFlags(),
         auth: WIKI.models.authentication.getPublicConfig(),
         user: whoAmI(req),
-        locales: await WIKI.models.locales.getInstalledLocales()
+        locales: await WIKI.models.locales.getInstalledLocales(),
+        plugins: WIKI.models.plugins.publicListFor(site.id)
       }
     }
   )
