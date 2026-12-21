@@ -19,7 +19,15 @@
           <w-icon v-else :name="item.icon || defaultPageIcon" size="sm" class="opacity-70" />
         </w-item-section>
         <w-item-section>
-          <w-item-label class="truncate">{{ item.title }}</w-item-label>
+          <w-item-label class="flex items-center gap-2">
+            <span class="truncate">{{ item.title }}</span>
+            <plugin-mount
+              v-for="(decoration, idx) of item.decorations ?? []"
+              :key="idx"
+              place="nav:itemDecoration"
+              :plugin="decoration.plugin"
+              :props="decoration.data ?? {}" />
+          </w-item-label>
           <!-- -> A path reads left to right whatever the language around it -->
           <w-item-label caption class="truncate font-robotomono">
             <span dir="ltr">/{{ item.path }}</span>
@@ -40,10 +48,13 @@ import { useI18n } from 'vue-i18n'
 import { notify } from '@/composables/notify'
 
 import { apiErrorMessage } from '@/helpers/apiError'
+import { DISPLAY_READ } from '@/helpers/plugins'
 
 import { useCommonStore } from '@/stores/common'
 import { DEFAULT_PAGE_ICON, usePageStore } from '@/stores/page'
 import { useSiteStore } from '@/stores/site'
+
+import PluginMount from '@/components/PluginMount.vue'
 
 /**
  * What sits under a path that has no page of its own: the site's `listFolderChildren` feature, drawn
@@ -94,7 +105,7 @@ let latestRequest = 0
 async function load() {
   const request = ++latestRequest
   const path = pageStore.path
-  const locale = pageStore.locale
+  const locale = pageStore.readingLocale
   state.items = []
   state.truncated = false
   // -> The site root is not a folder. A wiki with no home page has the Welcome screen there instead.
@@ -103,6 +114,7 @@ async function load() {
   }
   try {
     const data = await API_CLIENT.get(`sites/${siteStore.id}/tree/browse`, {
+      headers: DISPLAY_READ,
       searchParams: { path, locale }
     }).json()
     if (request !== latestRequest) {

@@ -26,13 +26,18 @@
           <w-item-section side
             ><w-icon :name="page.icon || `la:file-alt`" color="white"
           /></w-item-section>
-          <w-item-section class="wrap-anywhere text-white" :title="fullLabel(page.title)">{{
-            page.title
-          }}</w-item-section>
+          <w-item-section class="wrap-anywhere text-white" :title="fullLabel(page.title)"
+            ><nav-item-label :label="page.title" :decorations="page.decorations"
+          /></w-item-section>
         </w-item>
       </w-list>
     </nav>
-    <w-list class="sidebar-nav-list" clickable dense dark>
+    <!--
+      A plugin drawing the sidebar's body itself (`sidebar:body`), in place of the menu below: handed
+      what the menu is drawn from, and reading menus through the plugin API as the sidebar does.
+    -->
+    <plugin-mount v-if="pluginBody" place="sidebar:body" :props="pluginBodyProps" />
+    <w-list v-else class="sidebar-nav-list" clickable dense dark>
       <!-- -> Only in a menu opened from a `menu` item: back to the one it was opened from -->
       <template v-if="siteStore.nav.stack.length > 0">
         <w-item clickable @click="siteStore.closeNavigationMenu">
@@ -72,9 +77,9 @@
           <!-- reference is drawn by w-icon like everywhere else -->
           <template #header>
             <w-item-section side><w-icon :name="item.icon" color="white" /></w-item-section>
-            <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)">{{
-              item.label
-            }}</w-item-section>
+            <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)"
+              ><nav-item-label :label="item.label" :decorations="item.decorations"
+            /></w-item-section>
           </template>
           <w-list clickable dense dark>
             <w-item
@@ -82,19 +87,17 @@
               v-bind="destination(itemChild)"
               :key="itemChild.id">
               <w-item-section side><w-icon :name="itemChild.icon" color="white" /></w-item-section>
-              <w-item-section
-                class="wrap-anywhere text-white"
-                :title="fullLabel(itemChild.label)"
-                >{{ itemChild.label }}</w-item-section
-              >
+              <w-item-section class="wrap-anywhere text-white" :title="fullLabel(itemChild.label)"
+                ><nav-item-label :label="itemChild.label" :decorations="itemChild.decorations"
+              /></w-item-section>
             </w-item>
           </w-list>
         </w-expansion-item>
         <w-item v-else-if="item.type === `link`" v-bind="destination(item)">
           <w-item-section side><w-icon :name="item.icon" color="white" /></w-item-section>
-          <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)">{{
-            item.label
-          }}</w-item-section>
+          <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)"
+            ><nav-item-label :label="item.label" :decorations="item.decorations"
+          /></w-item-section>
         </w-item>
         <!--
           Two ways in on one row, where the item links to the page at the target menu's location too:
@@ -107,9 +110,9 @@
                   sit in the split row's box -->
           <w-item class="sidebar-nav-split__link" dense :to="pageHref(item.targetPage)">
             <w-item-section side><w-icon :name="item.icon" color="white" /></w-item-section>
-            <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)">{{
-              item.label
-            }}</w-item-section>
+            <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)"
+              ><nav-item-label :label="item.label" :decorations="item.decorations"
+            /></w-item-section>
           </w-item>
           <w-item
             class="sidebar-nav-split__menu"
@@ -126,9 +129,9 @@
           clickable
           @click="siteStore.openNavigationMenu(item.targetNavId)">
           <w-item-section side><w-icon :name="item.icon" color="white" /></w-item-section>
-          <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)">{{
-            item.label
-          }}</w-item-section>
+          <w-item-section class="wrap-anywhere text-white" :title="fullLabel(item.label)"
+            ><nav-item-label :label="item.label" :decorations="item.decorations"
+          /></w-item-section>
           <w-item-section side><w-icon name="mdi:chevron-right" color="white" /></w-item-section>
         </w-item>
         <w-separator v-else-if="item.type === `separator`" dark />
@@ -145,11 +148,15 @@ import { useI18n } from 'vue-i18n'
 import { debounce } from 'es-toolkit/function'
 
 import { decodeUrlPath } from '@/helpers/pagePaths'
+import { DISPLAY_READ } from '@/helpers/plugins'
 import { routableHref } from '@/helpers/renderedContent'
 
 import { useCommonStore } from '@/stores/common'
 import { usePageStore } from '@/stores/page'
 import { useSiteStore } from '@/stores/site'
+
+import NavItemLabel from '@/components/NavItemLabel.vue'
+import PluginMount from '@/components/PluginMount.vue'
 
 // STORES
 
@@ -226,9 +233,10 @@ async function loadFolderPages() {
   }
   try {
     const pages = await API_CLIENT.get(`sites/${siteStore.id}/tree/pages`, {
+      headers: DISPLAY_READ,
       searchParams: {
         path: pageStore.path,
-        locale: pageStore.locale,
+        locale: pageStore.readingLocale,
         limit: FOLDER_PAGES_LIMIT
       }
     }).json()
@@ -293,7 +301,9 @@ const parentHref = computed(() => {
   if (!siteStore.navigation.showParentLink || !parent || navId !== siteStore.nav.currentId) {
     return null
   }
-  const prefix = siteStore.localeUrlPrefix(parent.locale)
+  // -> Up within the locale the reader is at, on a page shown in place of another locale's
+  const locale = parent.locale === pageStore.locale ? pageStore.readingLocale : parent.locale
+  const prefix = siteStore.localeUrlPrefix(locale)
   return parent.path ? `${prefix}/${parent.path}` : prefix || '/'
 })
 
@@ -311,7 +321,7 @@ function fullLabel(label) {
  * server sends the page's own path, which for a locale's home page is `home` -- served at the root.
  */
 function pageHref(path) {
-  const prefix = siteStore.localeUrlPrefix(pageStore.locale)
+  const prefix = siteStore.localeUrlPrefix(pageStore.readingLocale)
   return path === 'home' ? prefix || '/' : `${prefix}/${path}`
 }
 
@@ -339,6 +349,20 @@ function containsCurrent(item) {
   return (item.children ?? []).some((child) => isCurrent(child))
 }
 
+/** Whether a plugin the site runs draws the sidebar's body (`sidebar:body`) in place of the menu. */
+const pluginBody = computed(() =>
+  siteStore.plugins.some((plugin) => plugin.elements?.['sidebar:body'])
+)
+
+/**
+ * A `sidebar:body` element's props: the menu the page resolves to, and where the reader is -- what
+ * changes from one page to the next. The rest it reads from `WIKI_STATE`. See `dev/specs/plugins.md`.
+ */
+const pluginBodyProps = computed(() => ({
+  navigationId: pageStore.navigationId,
+  routePath: route.path
+}))
+
 // WATCHERS
 
 /*
@@ -348,7 +372,8 @@ function containsCurrent(item) {
 watch(
   () => [pageStore.id, pageStore.navigationId],
   ([, navigationId]) => {
-    if (navigationId) {
+    // -> Not read at all where a plugin draws the body: it reads what it draws itself
+    if (navigationId && !pluginBody.value) {
       siteStore.showPageNavigation(navigationId)
     }
   },
@@ -372,7 +397,13 @@ const onContentChanged = debounce(() => {
   in the admin area fills the section in without a reload.
 */
 watch(
-  () => [isFolderSectionOn.value, siteStore.id, pageStore.id, pageStore.path, pageStore.locale],
+  () => [
+    isFolderSectionOn.value,
+    siteStore.id,
+    pageStore.id,
+    pageStore.path,
+    pageStore.readingLocale
+  ],
   () => loadFolderPages(),
   { immediate: true }
 )

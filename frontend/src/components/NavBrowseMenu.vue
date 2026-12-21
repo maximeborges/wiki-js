@@ -68,6 +68,12 @@
                 @click="menu?.hide()">
                 <w-icon :name="item.icon || `la:file-alt`" size="xs" class="shrink-0 opacity-70" />
                 <span class="truncate">{{ item.title }}</span>
+                <plugin-mount
+                  v-for="(decoration, idx) of item.decorations ?? []"
+                  :key="idx"
+                  place="nav:itemDecoration"
+                  :plugin="decoration.plugin"
+                  :props="decoration.data ?? {}" />
               </router-link>
               <!-- -> The File Manager's folder, so a folder looks the same wherever the wiki draws
                       one. Full strength, unlike the line icons around it: it is a colour image, and
@@ -75,6 +81,12 @@
               <button v-else type="button" class="browse-menu-target" @click="descend(item)">
                 <w-icon name="img:/_assets/icons/fluent-folder.svg" size="xs" class="shrink-0" />
                 <span class="truncate">{{ item.title }}</span>
+                <plugin-mount
+                  v-for="(decoration, idx) of item.decorations ?? []"
+                  :key="idx"
+                  place="nav:itemDecoration"
+                  :plugin="decoration.plugin"
+                  :props="decoration.data ?? {}" />
                 <w-space />
                 <w-icon :name="forwardIcon" size="xs" class="shrink-0 opacity-40" />
               </button>
@@ -106,10 +118,13 @@ import { computed, nextTick, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { notify } from '@/composables/notify'
+import { DISPLAY_READ } from '@/helpers/plugins'
 
 import { useCommonStore } from '@/stores/common'
 import { usePageStore } from '@/stores/page'
 import { useSiteStore } from '@/stores/site'
+
+import PluginMount from '@/components/PluginMount.vue'
 
 /**
  * The sidebar's Browse menu: one folder of the site at a time, as a reader walks it.
@@ -200,7 +215,7 @@ const localePrefix = computed(() => siteStore.localeUrlPrefix(state.locale))
 function onShow() {
   state.levels = {}
   state.direction = 'forward'
-  state.locale = pageStore.locale
+  state.locale = pageStore.readingLocale
   state.path = pageStore.folderPath
   load(state.path)
 }
@@ -220,6 +235,8 @@ async function load(path) {
   state.isLoading = true
   try {
     const data = await API_CLIENT.get(`sites/${siteStore.id}/tree/browse`, {
+      // -> A reader's listing, which the site's plugins may have a say in
+      headers: DISPLAY_READ,
       searchParams: {
         path,
         locale: state.locale
