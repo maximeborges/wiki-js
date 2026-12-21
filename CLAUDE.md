@@ -80,7 +80,8 @@ before working in an area — and add to it there, not here:
   DokuWiki: the data directory as the source, namespaces as folders), `xwiki-import` (Import from
   XWiki: the XAR as the source, spaces as folders, references keyed alike on both sides),
   `mediawiki-import` (Import from MediaWiki: the XML dump read by offset, never whole, titles keyed
-  alike on both sides), `columns` (a page laid out in columns: MDC and AsciiDoc roles to plain
+  alike on both sides), `plugins` (features loaded from `pluginsPath`, `dev/specs/plugins.md`: the
+  hooks, the display-read rule, re-reading what a plugin answers, reload, the mount points), `columns` (a page laid out in columns: MDC and AsciiDoc roles to plain
   `<div>`s, the Visual editor's nodes, the way back from HTML) and `tools`
   (the Tools overlay: the catalogue, lazy-loaded tools, the broken link finder).
 - **Procedures** — `.claude/skills/`: `throwaway-instance` boots, scripts and tears down a
