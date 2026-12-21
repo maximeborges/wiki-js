@@ -3,6 +3,10 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { load } from 'js-yaml'
+import { and, eq, inArray, sql } from 'drizzle-orm'
+
+import { pages as pagesTable } from '../db/schema.ts'
+import { liveCondition } from '../helpers/publishing.ts'
 
 import { parseModuleProps, type ModuleProp } from '../helpers/common.ts'
 import { HOOK_EVENTS } from './hooks.ts'
@@ -223,6 +227,51 @@ class Plugins {
         { warn: (message: string) => WIKI.logger.warn(message) }
       ).catch(() => {})
     }
+  }
+
+  /**
+   * The pages at some paths in a locale, by path, with what the page rules and the publishing rule are
+   * asked about -- for the plugin context's `pages` helpers, which hand a plugin only the ones the
+   * requester may be told of. One query, however many paths a menu names.
+   */
+  async pagesAt(
+    siteId: string,
+    locale: string,
+    paths: string[]
+  ): Promise<
+    Map<string, { id: string; path: string; title: string; tags: string[]; isLive: boolean }>
+  > {
+    if (paths.length < 1) {
+      return new Map()
+    }
+    const rows = await WIKI.db
+      .select({
+        id: pagesTable.id,
+        path: pagesTable.path,
+        title: pagesTable.title,
+        tags: pagesTable.tags,
+        isLive: sql<boolean>`${liveCondition(pagesTable)}`.mapWith(Boolean)
+      })
+      .from(pagesTable)
+      .where(
+        and(
+          eq(pagesTable.siteId, siteId),
+          eq(pagesTable.locale, locale),
+          inArray(pagesTable.path, paths)
+        )
+      )
+    return new Map(
+      rows.map((row) => [
+        row.path,
+        {
+          id: row.id,
+          path: row.path,
+          title: row.title,
+          tags: (row.tags ?? []) as string[],
+          isLive: Boolean(row.isLive)
+        }
+      ])
+    )
   }
 }
 

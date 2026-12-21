@@ -549,6 +549,40 @@ class Navigation {
   }
 
   /**
+   * The menu a locale has of its own at a location, by id -- the one its tree entry there owns, or the
+   * locale's root menu for the empty path -- or null where it has none. Never creates one, unlike
+   * `siteNavId`: for a caller READING the navigation, which must leave nothing behind. A page and a
+   * folder may share a path; the page wins, as it does in `ancestorNavId`.
+   */
+  async ownedNavAt(siteId: string, locale: string, path: string): Promise<string | null> {
+    if (!path) {
+      const rows = await WIKI.db
+        .select({ id: navigationTable.id })
+        .from(navigationTable)
+        .where(and(eq(navigationTable.siteId, siteId), eq(navigationTable.locale, locale)))
+        .limit(1)
+      return rows[0]?.id ?? null
+    }
+    const segments = path.split('/').filter(Boolean)
+    const rows = await WIKI.db
+      .select({ id: treeTable.id })
+      .from(treeTable)
+      .innerJoin(navigationTable, eq(navigationTable.id, treeTable.id))
+      .where(
+        and(
+          eq(treeTable.siteId, siteId),
+          eq(treeTable.locale, locale),
+          eq(treeTable.folderPath, encodeTreePath(segments.slice(0, -1).join('/'))),
+          eq(treeTable.fileName, segments.at(-1)!),
+          inArray(treeTable.type, ['page', 'folder'])
+        )
+      )
+      .orderBy(sql`(${treeTable.type} = 'page') DESC`)
+      .limit(1)
+    return rows[0]?.id ?? null
+  }
+
+  /**
    * Drop the menus belonging to tree entries that no longer exist.
    *
    * A menu is keyed by the id of the entry that owns it, so deleting a page or a folder would

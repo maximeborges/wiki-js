@@ -18,6 +18,7 @@ import {
   unpublishedFor,
   userRequired
 } from './pages.ts'
+import { readableBrowseLevel, readableListedPages } from './plugins.ts'
 
 interface TreeQuery {
   parentId?: string
@@ -527,35 +528,21 @@ async function routes(app: FastifyInstance) {
       if (!features?.browse && !features?.listFolderChildren) {
         return reply.forbidden('Browsing is disabled on this site.')
       }
-      const level = await WIKI.models.tree.browse({
-        siteId: req.params.siteId,
-        path: req.query.path,
-        locale: req.query.locale || defaultLocale(req.params.siteId),
-        unpublished: unpublishedFor(req)
-      })
-      if (!level) {
-        return reply.notFound('This folder does not exist.')
-      }
       /*
         A browse row carries a whole path rather than a folder/name pair, and stands for a page, a
         folder, or both at once. Judged on that path either way: for the page it IS the page, and for
         a folder it is the branch, which is what a rule over the branch is talking about.
 
         With the locale being listed and the row's own tags, both of which a rule may be written
-        against — a row that is only a folder carries no tags, so a tag rule never hides one.
+        against — a row that is only a folder carries no tags, so a tag rule never hides one. See
+        `readableBrowseLevel`.
       */
-      const actor = WIKI.models.groups.actorForRequest(req)
-      return {
-        ...level,
-        items: level.items.filter((item) =>
-          WIKI.models.groups.checkAccess(actor, 'read:pages', {
-            siteId: req.params.siteId,
-            path: item.path,
-            locale: req.query.locale || defaultLocale(req.params.siteId),
-            tags: item.tags
-          })
-        )
+      const locale = req.query.locale || defaultLocale(req.params.siteId)
+      const level = await readableBrowseLevel(req, req.params.siteId, locale, req.query.path)
+      if (!level) {
+        return reply.notFound('This folder does not exist.')
       }
+      return level
     }
   )
 
@@ -640,20 +627,18 @@ async function routes(app: FastifyInstance) {
       if (!WIKI.sites[req.params.siteId]) {
         return reply.notFound('This site does not exist.')
       }
-      return WIKI.models.tree.listPages({
-        siteId: req.params.siteId,
+      const locale = req.query.locale || defaultLocale(req.params.siteId)
+      const query = {
         path: req.query.path,
-        locale: req.query.locale || defaultLocale(req.params.siteId),
         tags: splitList(req.query.tags),
         limit: req.query.limit,
         orderBy: req.query.orderBy,
         orderByDirection: req.query.orderByDirection,
-        depth: req.query.depth,
-        unpublished: unpublishedFor(req),
-        // -> An index block is drawn inside a page, but it lists other pages: each one still has to
-        //    be the reader's to see
-        actor: WIKI.models.groups.actorForRequest(req)
-      })
+        depth: req.query.depth
+      }
+      // -> An index block is drawn inside a page, but it lists other pages: each one still has to be
+      //    the reader's to see -- see `readableListedPages`
+      return readableListedPages(req, req.params.siteId, locale, query)
     }
   )
 

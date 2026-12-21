@@ -5,12 +5,14 @@
  * exact shapes, the mount places, the security rules and the reload semantics. This file holds the
  * rules that can be stated without the database or `WIKI`, so that they can be tested alone:
  * checking a definition, choosing and ordering a site's plugins, and running handlers so that one
- * that fails is one that is off. `models/plugins.ts` reads the disk.
+ * that fails is one that is off. `models/plugins.ts` reads the disk; `api/plugins.ts` builds the
+ * context a handler is handed.
  *
  * In short: transformers (`page:resolve`, `navigation:items`, `tree:browse`, `tree:pages`) adjust what
  * a reader is shown, on display reads only, by returning references the core reads again as the
  * reader; validators may refuse a webhook action (`page:create`, `page:edit`) before it happens;
  * observers subscribe to webhook events (`HOOK_EVENTS`) by name; queries answer a plugin's own element.
+ * The context is narrow and bound to the requester -- in process, a contract and not a sandbox.
  */
 
 /** The plugin API versions this core can load. A definition naming another is listed, not loaded. */

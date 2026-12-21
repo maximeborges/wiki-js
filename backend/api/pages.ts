@@ -15,6 +15,7 @@ import { requestUserId } from '../helpers/requester.ts'
 import { maySeeUnpublished, maySeeUnpublishedAnywhere } from '../helpers/publishing.ts'
 import { generatePathHash, normalizePagePath, pagePathToWrite } from '../helpers/common.ts'
 import { limitAuthAttempts, limitRenders } from '../helpers/rateLimit.ts'
+import { validateWithPlugins } from './plugins.ts'
 
 /** Comma-separated query lists, which is how the browser sends a multi-valued filter here. */
 function splitList(value?: string): string[] {
@@ -1552,6 +1553,22 @@ async function routes(app: FastifyInstance) {
           withRecords: req.body.baseCopyFrom.withRecords === true
         }
       }
+      // -> A plugin may refuse the save, with a message, and change nothing about it. Asked with the
+      //    `page:create` webhook's payload, less the id the page does not have yet
+      const refusal = await validateWithPlugins(req, req.params.siteId, 'page:create', {
+        path: incoming.path,
+        locale: incoming.locale,
+        siteId: req.params.siteId,
+        authorId: actor.id,
+        metadata: {
+          title: req.body.title,
+          description: req.body.description ?? '',
+          editor: req.body.editor
+        }
+      })
+      if (refusal) {
+        return reply.badRequest(refusal.message)
+      }
       const { page, versionId } = await WIKI.models.pages.createPage(
         req.params.siteId,
         { ...req.body, path: incoming.path, locale: incoming.locale, baseCopyFrom },
@@ -1631,6 +1648,21 @@ async function routes(app: FastifyInstance) {
       const retagRefused = retagRefusal(req, target, req.body.tags)
       if (retagRefused) {
         return reply.forbidden(retagRefused)
+      }
+      // -> As for a new page, with the `page:edit` webhook's payload as the page would stand
+      const refusal = await validateWithPlugins(req, req.params.siteId, 'page:edit', {
+        id: target.id,
+        path: target.path,
+        locale: target.locale,
+        siteId: req.params.siteId,
+        authorId: actor.id,
+        metadata: {
+          title: req.body.title ?? target.title,
+          description: req.body.description ?? target.description
+        }
+      })
+      if (refusal) {
+        return reply.badRequest(refusal.message)
       }
       const change = await WIKI.models.pages.updatePage(
         req.params.siteId,
