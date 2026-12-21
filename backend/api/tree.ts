@@ -18,7 +18,12 @@ import {
   unpublishedFor,
   userRequired
 } from './pages.ts'
-import { readableBrowseLevel, readableListedPages } from './plugins.ts'
+import {
+  readableBrowseLevel,
+  readableListedPages,
+  transformBrowse,
+  transformListedPages
+} from './plugins.ts'
 
 interface TreeQuery {
   parentId?: string
@@ -538,7 +543,9 @@ async function routes(app: FastifyInstance) {
         `readableBrowseLevel`.
       */
       const locale = req.query.locale || defaultLocale(req.params.siteId)
-      const level = await readableBrowseLevel(req, req.params.siteId, locale, req.query.path)
+      const native = await readableBrowseLevel(req, req.params.siteId, locale, req.query.path)
+      // -> What the site's plugins change about it, for a reader's Browse menu only
+      const level = await transformBrowse(req, req.params.siteId, locale, req.query.path, native)
       if (!level) {
         return reply.notFound('This folder does not exist.')
       }
@@ -638,7 +645,9 @@ async function routes(app: FastifyInstance) {
       }
       // -> An index block is drawn inside a page, but it lists other pages: each one still has to be
       //    the reader's to see -- see `readableListedPages`
-      return readableListedPages(req, req.params.siteId, locale, query)
+      const pages = await readableListedPages(req, req.params.siteId, locale, query)
+      // -> What the site's plugins change about it, for a reader's sidebar only
+      return transformListedPages(req, req.params.siteId, locale, query, pages)
     }
   )
 

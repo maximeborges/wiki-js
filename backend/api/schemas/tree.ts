@@ -126,6 +126,12 @@ export async function registerSchemas(app: FastifyInstance): Promise<void> {
       isFolder: {
         type: 'boolean',
         description: 'Whether there is a folder at this path to descend into.'
+      },
+      decorations: {
+        type: 'array',
+        description:
+          "What the site's plugins hang on this entry, for their `nav.itemDecoration` element. Display reads (`X-Wiki-Display: 1`) only.",
+        items: { type: 'object', properties: { plugin: { type: 'string' }, data: {} } }
       }
     }
   })
@@ -168,6 +174,12 @@ export async function registerSchemas(app: FastifyInstance): Promise<void> {
         type: 'string',
         format: 'date-time',
         description: 'When the page last changed.'
+      },
+      decorations: {
+        type: 'array',
+        description:
+          "What the site's plugins hang on this entry, for their `nav.itemDecoration` element. Display reads (`X-Wiki-Display: 1`) only.",
+        items: { type: 'object', properties: { plugin: { type: 'string' }, data: {} } }
       }
     }
   })

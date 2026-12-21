@@ -481,6 +481,182 @@ export async function materializeMenu(
 }
 
 // ---------------------------------------------------------------------------------------------------
+// tree.browse.items and tree.pages.items
+// ---------------------------------------------------------------------------------------------------
+
+/** One row of what a `tree:browse` transformer answers: a row taken from listings the core reads. */
+export interface BrowseRowRef {
+  /** The row's path, the same in every locale it is taken from. */
+  path: string
+  /** The locales whose listing of the same folder the row is taken from, first one naming it. */
+  from: string[]
+  decoration?: unknown
+}
+
+type BrowseLevel = NonNullable<Awaited<ReturnType<typeof readableBrowseLevel>>>
+type BrowseItem = BrowseLevel['items'][number] & {
+  decorations?: Array<{ plugin: string; data: unknown }>
+}
+
+/**
+ * One level of the Browse listing as a reader is shown it, after every enabled plugin's
+ * `tree:browse` transformer. A plugin answers which rows, from the listings of which locales;
+ * every row is taken from a listing the core read as this requester, so nothing hidden can appear.
+ * Null -- the caller's 404 -- where there is no level either way.
+ */
+export async function transformBrowse(
+  req: FastifyRequest,
+  siteId: string,
+  locale: string,
+  path: string | undefined,
+  native: BrowseLevel | null
+): Promise<BrowseLevel | null> {
+  const active = WIKI.models.plugins
+    .activeFor(siteId)
+    .filter((entry) => entry.plugin.module?.transformers?.['tree:browse'])
+  if (active.length < 1 || !isDisplayRead(req)) {
+    return native
+  }
+  const levels = new Map<string, BrowseLevel | null>([[locale, native]])
+  const levelOf = async (inLocale: string) => {
+    if (!levels.has(inLocale)) {
+      levels.set(inLocale, await readableBrowseLevel(req, siteId, inLocale, path))
+    }
+    return levels.get(inLocale) ?? null
+  }
+  let value = native
+  for (const entry of active) {
+    const out = await runHandler(
+      entry.plugin.key,
+      'tree:browse',
+      () =>
+        entry.plugin.module!.transformers!['tree:browse']!(
+          { locale, path: normalizePagePath(path ?? ''), level: structuredClone(value) },
+          pluginContext(req, siteId, locale, entry)
+        ),
+      log
+    )
+    if (!Array.isArray(out)) {
+      continue
+    }
+    const items: BrowseItem[] = []
+    let title = value?.title ?? ''
+    let truncated = value?.truncated ?? false
+    let found = Boolean(value)
+    for (const row of out as BrowseRowRef[]) {
+      let merged = null as BrowseItem | null
+      for (const from of row?.from ?? []) {
+        if (!isActiveLocale(siteId, from)) {
+          continue
+        }
+        const level = from === locale ? value : await levelOf(from)
+        if (!level) {
+          continue
+        }
+        found = true
+        title ||= level.title
+        truncated ||= level.truncated
+        const hit = level.items.find((item) => item.path === row.path) as BrowseItem | undefined
+        if (!hit) {
+          continue
+        }
+        const prev: BrowseItem | null = merged
+        merged = prev
+          ? { ...prev, isPage: prev.isPage || hit.isPage, isFolder: prev.isFolder || hit.isFolder }
+          : { ...hit }
+      }
+      if (merged) {
+        if (row.decoration !== undefined) {
+          merged.decorations = [
+            ...(merged.decorations ?? []),
+            { plugin: entry.plugin.key, data: structuredClone(row.decoration) }
+          ]
+        }
+        items.push(merged)
+      }
+    }
+    value = found
+      ? { path: value?.path ?? normalizePagePath(path ?? ''), title, truncated, items }
+      : null
+  }
+  return value
+}
+
+/** One page of what a `tree:pages` transformer answers: a page from a locale's listing. */
+export interface ListedPageRef {
+  path: string
+  from: string
+  decoration?: unknown
+}
+
+/**
+ * A listing of the pages under a path as a reader is shown it, after every enabled plugin's
+ * `tree:pages` transformer. Each page is taken from the listing of its locale, read by the core
+ * as this requester with the same query, and the result is cut to the query's limit.
+ */
+export async function transformListedPages<P extends { path: string }>(
+  req: FastifyRequest,
+  siteId: string,
+  locale: string,
+  query: ListedPagesQuery,
+  native: P[]
+): Promise<Array<P & { decorations?: Array<{ plugin: string; data: unknown }> }>> {
+  const active = WIKI.models.plugins
+    .activeFor(siteId)
+    .filter((entry) => entry.plugin.module?.transformers?.['tree:pages'])
+  if (active.length < 1 || !isDisplayRead(req)) {
+    return native
+  }
+  const listings = new Map<string, P[]>()
+  const listingOf = async (inLocale: string) => {
+    if (!listings.has(inLocale)) {
+      listings.set(inLocale, (await readableListedPages(req, siteId, inLocale, query)) as any)
+    }
+    return listings.get(inLocale)!
+  }
+  let value: Array<P & { decorations?: Array<{ plugin: string; data: unknown }> }> = native
+  for (const entry of active) {
+    const out = await runHandler(
+      entry.plugin.key,
+      'tree:pages',
+      () =>
+        entry.plugin.module!.transformers!['tree:pages']!(
+          { locale, query: structuredClone(query), pages: structuredClone(value) },
+          pluginContext(req, siteId, locale, entry)
+        ),
+      log
+    )
+    if (!Array.isArray(out)) {
+      continue
+    }
+    const next: typeof value = []
+    for (const row of out as ListedPageRef[]) {
+      if (!isActiveLocale(siteId, row?.from)) {
+        continue
+      }
+      const source = row.from === locale ? value : await listingOf(row.from)
+      const hit = source.find((page) => page.path === row.path)
+      if (hit) {
+        next.push(
+          row.decoration === undefined
+            ? hit
+            : {
+                ...hit,
+                decorations: [
+                  ...((hit as { decorations?: Array<{ plugin: string; data: unknown }> })
+                    .decorations ?? []),
+                  { plugin: entry.plugin.key, data: structuredClone(row.decoration) }
+                ]
+              }
+        )
+      }
+    }
+    value = next.slice(0, query.limit ?? 10)
+  }
+  return value
+}
+
+// ---------------------------------------------------------------------------------------------------
 // Validators and observers
 // ---------------------------------------------------------------------------------------------------
 
