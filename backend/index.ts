@@ -255,6 +255,8 @@ async function postBoot() {
 
   // -> Must follow the sites cache: every site gets a row per installed block
   await WIKI.models.blocks.refreshFromDisk()
+  // -> Before the routes take requests: which plugins there are is fixed for the life of the process
+  await WIKI.models.plugins.refreshFromDisk()
   await WIKI.models.blocks.syncAllSites()
   // -> And which blocks were imported rather than installed, which is what `/_blocks` answers from
   await WIKI.models.blocks.refreshCustomIndex()

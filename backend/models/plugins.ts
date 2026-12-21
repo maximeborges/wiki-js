@@ -1,0 +1,158 @@
+import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { load } from 'js-yaml'
+
+import { parseModuleProps } from '../helpers/common.ts'
+import { HOOK_EVENTS } from './hooks.ts'
+import { checkDefinition, type LoadedPlugin, type PluginModule } from '../helpers/plugins.ts'
+
+/** A short hash of some bytes: what a module's URL carries, so that a new version is a new URL. */
+function hashOf(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex').slice(0, 16)
+}
+
+/**
+ * A plugin's interface strings, from `locales/<code>.json` -- one flat object of strings per locale,
+ * the shape of the wiki's own `backend/locales/<code>.json`. Absent, none.
+ */
+async function readStrings(dir: string): Promise<Record<string, Record<string, string>>> {
+  const out: Record<string, Record<string, string>> = {}
+  const files = await fs.readdir(dir).catch(() => [] as string[])
+  for (const file of files.filter((name) => name.endsWith('.json'))) {
+    const table = JSON.parse(await fs.readFile(path.join(dir, file), 'utf8'))
+    out[file.slice(0, -'.json'.length)] = Object.fromEntries(
+      Object.entries(table ?? {}).filter(([, value]) => typeof value === 'string')
+    ) as Record<string, string>
+  }
+  return out
+}
+
+/**
+ * Plugins model
+ *
+ * Reads the plugins directory (`pluginsPath` in config.yml, `/wiki/plugins` by default — where a
+ * container mounts it) at startup. The rules — what a definition must say — are in
+ * `helpers/plugins.ts`.
+ */
+class Plugins {
+  /** Every plugin found, loaded or not, by key. */
+  private plugins = new Map<string, LoadedPlugin>()
+
+  /** Where plugins are read from, absolute. */
+  get root(): string {
+    return path.resolve(WIKI.ROOTPATH, WIKI.config.pluginsPath || '/wiki/plugins')
+  }
+
+  /** Read the plugins directory, at boot. */
+  async refreshFromDisk(): Promise<void> {
+    this.plugins = await this.readFromDisk()
+    this.logSet()
+  }
+
+  private logSet() {
+    for (const plugin of this.plugins.values()) {
+      if (plugin.status === 'loaded') {
+        WIKI.logger.info(`Plugin ${plugin.key}: [ LOADED ]`)
+      } else {
+        WIKI.logger.warn(`Plugin ${plugin.key}: not loaded (${plugin.status}): ${plugin.reason}`)
+      }
+    }
+  }
+
+  /**
+   * Every plugin in the plugins directory, each loaded on its own: a folder that cannot be read, or
+   * whose definition is wrong, is listed with the reason and never stops the others or the wiki. A
+   * missing plugins directory is no plugins; a folder with no `definition.yml` is not a plugin.
+   */
+  private async readFromDisk(): Promise<Map<string, LoadedPlugin>> {
+    const found = new Map<string, LoadedPlugin>()
+    let folders: string[] = []
+    try {
+      folders = (await fs.readdir(this.root, { withFileTypes: true }))
+        // -> A link to a folder is a folder here: a plugin is often a link to a build output
+        .filter(
+          (entry) => (entry.isDirectory() || entry.isSymbolicLink()) && !entry.name.startsWith('.')
+        )
+        .map((entry) => entry.name)
+        .sort()
+    } catch {
+      WIKI.logger.info(`No plugins directory at ${this.root}: no plugins loaded.`)
+      return found
+    }
+    for (const folder of folders) {
+      const dir = path.join(this.root, folder)
+      const definitionFile = path.join(dir, 'definition.yml')
+      if (!(await fs.stat(definitionFile).catch(() => null))?.isFile()) {
+        continue
+      }
+      found.set(folder, await this.readPlugin(folder, dir, definitionFile))
+    }
+    return found
+  }
+
+  private async readPlugin(
+    key: string,
+    dir: string,
+    definitionFile: string
+  ): Promise<LoadedPlugin> {
+    const plugin: LoadedPlugin = {
+      key,
+      definition: null,
+      module: null,
+      status: 'invalid',
+      reason: '',
+      path: dir,
+      props: {},
+      strings: {},
+      hash: ''
+    }
+    try {
+      const checked = checkDefinition(
+        load(await fs.readFile(definitionFile, 'utf8')),
+        key,
+        HOOK_EVENTS
+      )
+      plugin.definition = checked.definition
+      if (checked.status !== 'loaded') {
+        plugin.status = checked.status
+        plugin.reason = checked.reason
+        return plugin
+      }
+      // -> Each element's module is hashed for its URL, so that a browser never keeps an old one
+      for (const element of Object.values(checked.definition.elements)) {
+        element.hash = hashOf(await fs.readFile(path.join(dir, 'client', element.module)))
+      }
+      plugin.strings = await readStrings(path.join(dir, 'locales'))
+      // -> In declared order, as every other module kind lists its props
+      plugin.props = Object.fromEntries(
+        Object.entries(parseModuleProps(checked.definition.props as any)).sort(
+          ([, a], [, b]) => a.order - b.order
+        )
+      )
+      const server = path.join(dir, 'server.js')
+      const bytes = await fs.readFile(server).catch(() => null)
+      if (bytes) {
+        plugin.hash = hashOf(bytes)
+        plugin.module = (await import(
+          `${pathToFileURL(server).href}?h=${plugin.hash}`
+        )) as PluginModule
+      } else {
+        plugin.module = {}
+      }
+      plugin.status = 'loaded'
+    } catch (err: any) {
+      plugin.status = 'invalid'
+      plugin.reason = err?.message ?? String(err)
+    }
+    return plugin
+  }
+
+  /** Every plugin found, loaded or not. */
+  list(): LoadedPlugin[] {
+    return [...this.plugins.values()]
+  }
+}
+
+export const plugins = new Plugins()

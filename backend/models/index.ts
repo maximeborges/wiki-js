@@ -43,6 +43,7 @@ import { pageRatings } from './pageRatings.ts'
 import { pages } from './pages.ts'
 import { pageWatching } from './pageWatching.ts'
 import { passkeys } from './passkeys.ts'
+import { plugins } from './plugins.ts'
 import { personalTokens } from './personalTokens.ts'
 import { rateLimits } from './rateLimits.ts'
 import { rendering } from './rendering.ts'
@@ -105,6 +106,7 @@ export default {
   pageWatching,
   passkeys,
   personalTokens,
+  plugins,
   rateLimits,
   rendering,
   samlAssertions,

@@ -24,6 +24,9 @@ defaults:
     logFormat: default
     offline: false
     dataPath: ./data
+    # Where plugins are read from at startup: one folder per plugin. Absolute, or relative to the
+    # install directory. A missing directory is no plugins.
+    pluginsPath: /wiki/plugins
     # The git binary git storage targets run. Empty uses the one on PATH.
     gitBinaryPath: ''
     # In BYTES. Fastify's `bodyLimit` takes an integer and refuses anything else at boot, unlike the

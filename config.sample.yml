@@ -82,6 +82,15 @@ offline: false
 dataPath: ./data
 
 # ---------------------------------------------------------------------
+# Plugins Path
+# ---------------------------------------------------------------------
+# Folder plugins are loaded from at startup, one folder per plugin.
+# Read only; nothing is uploaded there by the wiki. Enable a plugin per
+# site under Admin > Plugins.
+
+pluginsPath: /wiki/plugins
+
+# ---------------------------------------------------------------------
 # Git Binary Path
 # ---------------------------------------------------------------------
 # Absolute path to the git binary that git storage targets run, when it
