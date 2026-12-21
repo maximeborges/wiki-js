@@ -204,6 +204,15 @@
               <w-item-section>{{ t('admin.navigation.title') }}</w-item-section>
             </w-item>
             <w-item
+              :to="`/_admin/` + adminStore.currentSiteId + `/plugins`"
+              active-class="bg-primary text-white"
+              v-if="userStore.can(`manage:sites`)">
+              <w-item-section avatar>
+                <w-icon name="img:/_assets/icons/fluent-plugin.svg" />
+              </w-item-section>
+              <w-item-section>{{ t('admin.plugins.title') }}</w-item-section>
+            </w-item>
+            <w-item
               :to="`/_admin/` + adminStore.currentSiteId + `/storage`"
               active-class="bg-primary text-white"
               v-if="userStore.can(`manage:storage`)">
