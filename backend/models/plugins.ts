@@ -9,6 +9,7 @@ import { HOOK_EVENTS } from './hooks.ts'
 import {
   activePlugins,
   checkDefinition,
+  runObservers,
   type ActivePlugin,
   type LoadedPlugin,
   type PluginModule,
@@ -183,6 +184,45 @@ class Plugins {
     return activePlugins(this.list(), this.settingsFor(siteId), (plugin) =>
       this.defaultsOf(plugin.key)
     )
+  }
+
+  /**
+   * Hand a webhook event to the observers subscribed to it (`events` in their definition), as
+   * `hooks.emit` queues it for the webhooks: the same name, the same payload, with its metadata and
+   * content. In-process and never awaited by the action that raised it -- an observer cannot slow it
+   * down or fail it. Only the plugins of the event's site, and, for an event that names no site, every
+   * plugin enabled on some site, once.
+   *
+   * Observers get a context without a requester -- the site, their own settings and a log -- since
+   * the event is about something that already happened, not about somebody reading.
+   */
+  notify(event: string, data: Record<string, any>): void {
+    const siteIds = typeof data?.siteId === 'string' ? [data.siteId] : Object.keys(WIKI.sites ?? {})
+    const seen = new Set<string>()
+    for (const siteId of siteIds) {
+      const active = this.activeFor(siteId).filter((entry) => !seen.has(entry.plugin.key))
+      active.forEach((entry) => seen.add(entry.plugin.key))
+      const locales = WIKI.sites[siteId]?.config?.locales ?? {}
+      runObservers(
+        event,
+        active,
+        data,
+        (entry) =>
+          Object.freeze({
+            plugin: { key: entry.plugin.key, config: structuredClone(entry.config) },
+            site: {
+              id: siteId,
+              primaryLocale: locales.primary ?? 'en',
+              activeLocales: [...(locales.active ?? [])]
+            },
+            log: {
+              info: (message: string) => WIKI.logger.info(`Plugin ${entry.plugin.key}: ${message}`),
+              warn: (message: string) => WIKI.logger.warn(`Plugin ${entry.plugin.key}: ${message}`)
+            }
+          }),
+        { warn: (message: string) => WIKI.logger.warn(message) }
+      ).catch(() => {})
+    }
   }
 }
 

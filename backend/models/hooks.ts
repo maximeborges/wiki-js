@@ -356,6 +356,8 @@ class Hooks {
    * @returns How many deliveries were queued
    */
   async emit(event: HookEvent, data: Record<string, any> = {}): Promise<number> {
+    // -> The same event, in-process, for the plugins subscribed to it -- see `plugins.notify`
+    WIKI.models.plugins.notify(event, data)
     try {
       const subscribed = await WIKI.db
         .select({
