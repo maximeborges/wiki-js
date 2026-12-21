@@ -311,6 +311,8 @@ class Sites {
           forcePrefix: false,
           showMenu: true
         },
+        // -> None enabled: a plugin does nothing on a site until an administrator turns it on there
+        plugins: {},
         // -> All on for a site created now; one that predates the automations keeps them off, as its
         //    migrations set them, rather than starting to rewrite menus nobody asked it to touch
         navigation: {
@@ -801,6 +803,8 @@ class Sites {
           forcePrefix: false,
           showMenu: true
         },
+        // -> None enabled: a plugin does nothing on a site until an administrator turns it on there
+        plugins: {},
         // -> All on for a site created now; one that predates the automations keeps them off, as its
         //    migrations set them, rather than starting to rewrite menus nobody asked it to touch
         navigation: {

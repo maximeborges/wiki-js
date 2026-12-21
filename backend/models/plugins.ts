@@ -4,9 +4,16 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { load } from 'js-yaml'
 
-import { parseModuleProps } from '../helpers/common.ts'
+import { parseModuleProps, type ModuleProp } from '../helpers/common.ts'
 import { HOOK_EVENTS } from './hooks.ts'
-import { checkDefinition, type LoadedPlugin, type PluginModule } from '../helpers/plugins.ts'
+import {
+  activePlugins,
+  checkDefinition,
+  type ActivePlugin,
+  type LoadedPlugin,
+  type PluginModule,
+  type PluginSiteSettings
+} from '../helpers/plugins.ts'
 
 /** A short hash of some bytes: what a module's URL carries, so that a new version is a new URL. */
 function hashOf(bytes: Buffer): string {
@@ -33,8 +40,8 @@ async function readStrings(dir: string): Promise<Record<string, Record<string, s
  * Plugins model
  *
  * Reads the plugins directory (`pluginsPath` in config.yml, `/wiki/plugins` by default — where a
- * container mounts it) at startup. The rules — what a definition must say — are in
- * `helpers/plugins.ts`.
+ * container mounts it) at startup, and answers which plugins a site has enabled. The rules — what a
+ * definition must say, the order a site runs its plugins in — are in `helpers/plugins.ts`.
  */
 class Plugins {
   /** Every plugin found, loaded or not, by key. */
@@ -152,6 +159,30 @@ class Plugins {
   /** Every plugin found, loaded or not. */
   list(): LoadedPlugin[] {
     return [...this.plugins.values()]
+  }
+
+  /** A loaded plugin's settings, parsed as every module's props are. Empty for one not loaded. */
+  propsOf(key: string): Record<string, ModuleProp> {
+    return (this.plugins.get(key)?.props ?? {}) as Record<string, ModuleProp>
+  }
+
+  /** A loaded plugin's settings' defaults. */
+  defaultsOf(key: string): Record<string, unknown> {
+    return Object.fromEntries(
+      Object.entries(this.propsOf(key)).map(([name, prop]) => [name, prop.default])
+    )
+  }
+
+  /** A site's stored settings for its plugins. */
+  settingsFor(siteId: string): Record<string, PluginSiteSettings> {
+    return WIKI.sites[siteId]?.config?.plugins ?? {}
+  }
+
+  /** The plugins a site has enabled, in the order it runs them, each with its settings. */
+  activeFor(siteId: string): ActivePlugin[] {
+    return activePlugins(this.list(), this.settingsFor(siteId), (plugin) =>
+      this.defaultsOf(plugin.key)
+    )
   }
 }
 

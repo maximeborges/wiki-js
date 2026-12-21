@@ -4,7 +4,8 @@
  * **`dev/specs/plugins.md` is the contract**: the folder layout, `definition.yml`, the hooks and their
  * exact shapes, the mount places, the security rules and the reload semantics. This file holds the
  * rules that can be stated without the database or `WIKI`, so that they can be tested alone:
- * checking a definition. `models/plugins.ts` reads the disk.
+ * checking a definition, and choosing and ordering a site's plugins. `models/plugins.ts` reads the
+ * disk.
  */
 
 /** The plugin API versions this core can load. A definition naming another is listed, not loaded. */
@@ -87,6 +88,13 @@ export interface LoadedPlugin {
   hash: string
 }
 
+/** A site's settings for one plugin, as stored under `plugins.<key>` in its config. */
+export interface PluginSiteSettings {
+  isEnabled?: boolean
+  order?: number
+  config?: Record<string, unknown>
+}
+
 const KEY_PATTERN = /^[a-z][a-z0-9-]{1,48}[a-z0-9]$/
 
 /**
@@ -158,4 +166,33 @@ export function checkDefinition(
     }
   }
   return { status: 'loaded', definition }
+}
+
+/** A plugin enabled on a site, with its settings over the defaults its definition declares. */
+export interface ActivePlugin {
+  plugin: LoadedPlugin
+  config: Record<string, unknown>
+}
+
+/**
+ * The plugins a site has enabled, in the order it runs them: by `order`, then by key.
+ *
+ * @param defaults The default value of each setting, by plugin key.
+ */
+export function activePlugins(
+  plugins: LoadedPlugin[],
+  settings: Record<string, PluginSiteSettings> | undefined,
+  defaults: (plugin: LoadedPlugin) => Record<string, unknown>
+): ActivePlugin[] {
+  return plugins
+    .filter((plugin) => plugin.status === 'loaded' && settings?.[plugin.key]?.isEnabled === true)
+    .sort(
+      (a, b) =>
+        (settings?.[a.key]?.order ?? 0) - (settings?.[b.key]?.order ?? 0) ||
+        a.key.localeCompare(b.key)
+    )
+    .map((plugin) => ({
+      plugin,
+      config: { ...defaults(plugin), ...settings?.[plugin.key]?.config }
+    }))
 }
