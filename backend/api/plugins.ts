@@ -3,6 +3,7 @@ import type { FastifyRequest } from 'fastify'
 import { normalizePagePath } from '../helpers/common.ts'
 import { resolveLink } from '../helpers/pageLinks.ts'
 import {
+  runHandler,
   runResolvers,
   runValidators,
   type ActivePlugin,
@@ -171,6 +172,23 @@ export function pluginContext(
         WIKI.models.navigation.getNav(siteId, navId, readerMenuOptions(req)) as Promise<
           NavigationItem[]
         >,
+      /**
+       * A menu as this reader is SHOWN it: every enabled plugin's `navigation:items` transformer
+       * applied, as the sidebar gets it -- for a plugin drawing the sidebar itself, which has to walk
+       * what the reader sees.
+       */
+      display: async (navId: string) =>
+        transformMenu(
+          req,
+          siteId,
+          navId,
+          readerLocale,
+          (await WIKI.models.navigation.getNav(
+            siteId,
+            navId,
+            readerMenuOptions(req)
+          )) as NavigationItem[]
+        ),
       /** Where the entry owning each of some menus sits: `{ locale, path, isRoot }`, by menu id. */
       owners: async (navIds: string[]) =>
         new Map(
@@ -242,6 +260,224 @@ export async function resolveMissingPage<P extends { path: string; locale: strin
     page,
     resolution: { plugin: found.by, locale: asked.locale, data: found.value.data ?? null }
   }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// navigation.items
+// ---------------------------------------------------------------------------------------------------
+
+/**
+ * One item of what a `navigation:items` transformer answers: a reference to a menu item the reader
+ * can already read -- in the menu it was handed (`navId` left out), or in another menu -- with what
+ * may be changed about it. Never an item of its own making.
+ */
+export interface MenuItemRef {
+  ref: { navId?: string; itemId: string }
+  /** Lead to the same page at another locale's address: same path, an active locale. */
+  target?: { locale: string; path: string }
+  /** Take the label from the page at the same path in another locale, where the reader may see it. */
+  labelFrom?: { locale: string; path: string }
+  /** Open the menu another locale has at the same location instead. */
+  targetNavId?: string
+  /** A group's children, as references to its own children. Left out, they are kept as they are. */
+  children?: MenuItemRef[]
+  /** Handed to the plugin's `nav:itemDecoration` element for this item. */
+  decoration?: unknown
+}
+
+type DecoratedItem = NavigationItem & {
+  targetPage?: string
+  decorations?: Array<{ plugin: string; data: unknown }>
+}
+
+/**
+ * A menu as a reader is shown it, after every enabled plugin's `navigation:items` transformer --
+ * only for a display read, and never for an editor's `full` read, which the caller does not ask this
+ * for. Each plugin is handed the menu as the previous one left it, and what it answers is turned back
+ * into items by the core (`materializeMenu`), which drops whatever the reader may not see.
+ */
+export async function transformMenu(
+  req: FastifyRequest,
+  siteId: string,
+  navId: string,
+  readerLocale: string | null,
+  items: DecoratedItem[]
+): Promise<DecoratedItem[]> {
+  const active = WIKI.models.plugins
+    .activeFor(siteId)
+    .filter((entry) => entry.plugin.module?.transformers?.['navigation:items'])
+  if (active.length < 1 || !isDisplayRead(req)) {
+    return items
+  }
+  const owner = (await WIKI.models.navigation.describeNavs(siteId, [navId])).get(navId)
+  let value = items
+  for (const entry of active) {
+    const out = await runHandler(
+      entry.plugin.key,
+      'navigation:items',
+      () =>
+        entry.plugin.module!.transformers!['navigation:items']!(
+          {
+            navId,
+            owner: owner ? { locale: owner.locale, path: owner.path, isRoot: owner.isRoot } : null,
+            items: structuredClone(value)
+          },
+          pluginContext(req, siteId, readerLocale, entry)
+        ),
+      log
+    )
+    if (Array.isArray(out)) {
+      value = await materializeMenu(
+        req,
+        siteId,
+        navId,
+        value,
+        out as MenuItemRef[],
+        entry.plugin.key
+      )
+    }
+  }
+  return value
+}
+
+/**
+ * What a `navigation:items` transformer answered, as items: every reference read again, as this
+ * reader, from the menu it names; and every item borrowed from another menu held to the page rules,
+ * so that a page the reader may not see -- missing, unreadable or unpublished alike -- is simply not
+ * there. The changes a reference may ask for are each checked to keep pointing at the same thing:
+ * the same page at another locale's address, the same location's menu in another locale.
+ */
+export async function materializeMenu(
+  req: FastifyRequest,
+  siteId: string,
+  navId: string,
+  current: DecoratedItem[],
+  refs: MenuItemRef[],
+  pluginKey: string
+): Promise<DecoratedItem[]> {
+  const options = readerMenuOptions(req)
+  const flat = (items: DecoratedItem[]) =>
+    new Map(items.flatMap((item) => [item, ...(item.children ?? [])]).map((it) => [it.id, it]))
+  const menus = new Map<string, Map<string, DecoratedItem>>([[navId, flat(current)]])
+  const wanted = new Set<string>()
+  const collect = (list: MenuItemRef[]) => {
+    for (const entry of list ?? []) {
+      if (entry?.ref?.navId && !menus.has(entry.ref.navId)) {
+        wanted.add(entry.ref.navId)
+      }
+      collect(entry?.children ?? [])
+    }
+  }
+  collect(refs)
+  for (const id of wanted) {
+    menus.set(
+      id,
+      flat((await WIKI.models.navigation.getNav(siteId, id, options)) as DecoratedItem[])
+    )
+  }
+  const owners = await WIKI.models.navigation.describeNavs(siteId, [...wanted, navId])
+  // -> The locale a menu's relative links are written in
+  const localeOf = (id: string) => owners.get(id)?.locale ?? WIKI.models.pages.defaultLocale(siteId)
+  const targetOwners = new Map<string, { locale: string | null; path: string | null }>()
+  const ownerOfTarget = async (id: string) => {
+    if (!targetOwners.has(id)) {
+      const found = (await WIKI.models.navigation.describeNavs(siteId, [id])).get(id)
+      targetOwners.set(id, { locale: found?.locale ?? null, path: found?.path ?? null })
+    }
+    return targetOwners.get(id)!
+  }
+  const knowable = async (locale: string, path: string) => {
+    const page = (await WIKI.models.plugins.pagesAt(siteId, locale, [path])).get(path)
+    return page && mayKnowOfPage(req, { siteId, locale, ...page }) ? page : null
+  }
+
+  const materialize = async (entry: MenuItemRef): Promise<DecoratedItem | null> => {
+    const fromNav = entry?.ref?.navId ?? navId
+    const source = menus.get(fromNav)?.get(entry?.ref?.itemId)
+    if (!source) {
+      return null
+    }
+    const item: DecoratedItem = { ...source }
+    const borrowed = fromNav !== navId
+    // -> What the item leads to, as the page rules are asked about it
+    const linked =
+      item.type === 'link' && item.target
+        ? resolveLink(item.target, { siteId, locale: localeOf(fromNav), path: '' })
+        : null
+    const page =
+      linked?.kind === 'page' && linked.targetLocale
+        ? { locale: linked.targetLocale, path: linked.targetPath || 'home' }
+        : null
+    if (borrowed) {
+      if (page && !(await knowable(page.locale, page.path))) {
+        return null
+      }
+      if (item.type === 'menu') {
+        const target = await ownerOfTarget(item.targetNavId ?? '')
+        if (
+          target.path === null ||
+          !target.locale ||
+          (target.path !== '' &&
+            !mayOnPage(req, 'read:pages', {
+              siteId,
+              locale: target.locale,
+              path: target.path,
+              tags: []
+            }))
+        ) {
+          return null
+        }
+      }
+    }
+    if (entry.target && page && isActiveLocale(siteId, entry.target.locale)) {
+      if (normalizePagePath(entry.target.path ?? '') === page.path) {
+        item.target = WIKI.models.pages.urlFor(siteId, entry.target.locale, page.path)
+      }
+    }
+    if (entry.labelFrom && page && isActiveLocale(siteId, entry.labelFrom.locale)) {
+      if (normalizePagePath(entry.labelFrom.path ?? '') === page.path) {
+        const named = await knowable(entry.labelFrom.locale, page.path)
+        if (named) {
+          item.label = named.title
+        }
+      }
+    }
+    if (entry.targetNavId && item.type === 'menu' && item.targetNavId) {
+      const [from, to] = await Promise.all([
+        ownerOfTarget(item.targetNavId),
+        ownerOfTarget(entry.targetNavId)
+      ])
+      if (to.path !== null && to.path === from.path && isActiveLocale(siteId, to.locale)) {
+        item.targetNavId = entry.targetNavId
+      }
+    }
+    if (Array.isArray(entry.children) && item.children) {
+      const kids: DecoratedItem[] = []
+      for (const child of entry.children) {
+        const kid = await materialize({ ...child, ref: { navId: fromNav, ...child.ref } })
+        if (kid) {
+          kids.push(kid)
+        }
+      }
+      item.children = kids
+    }
+    if (entry.decoration !== undefined) {
+      item.decorations = [
+        ...(item.decorations ?? []),
+        { plugin: pluginKey, data: structuredClone(entry.decoration) }
+      ]
+    }
+    return item
+  }
+
+  const out: DecoratedItem[] = []
+  for (const entry of refs) {
+    const item = await materialize(entry)
+    if (item) {
+      out.push(item)
+    }
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------------------------------

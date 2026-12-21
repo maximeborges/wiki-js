@@ -1,6 +1,7 @@
 import { audit } from '../helpers/audit.ts'
 import { normalizePagePath } from '../helpers/common.ts'
 import { mayOnPage, unpublishedFor } from './pages.ts'
+import { transformMenu } from './plugins.ts'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import {
   NAVIGATION_MODES,
@@ -50,6 +51,15 @@ function mayPickMenuTarget(req: FastifyRequest, siteId: string, target: Navigati
     locale: target.locale ?? undefined,
     tags: target.tags
   })
+}
+
+/** What a plugin hangs on a menu item, for its `nav.itemDecoration` element. Display reads only. */
+const pluginDecorations = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: { plugin: { type: 'string' }, data: {} }
+  }
 }
 
 const navigationItem = {
@@ -232,7 +242,10 @@ async function routes(app: FastifyInstance) {
   /**
    * GET NAVIGATION
    */
-  app.get<{ Params: { siteId: string; navId: string }; Querystring: { full?: boolean } }>(
+  app.get<{
+    Params: { siteId: string; navId: string }
+    Querystring: { full?: boolean; locale?: string }
+  }>(
     '/sites/:siteId/navigation/:navId',
     {
       config: {
@@ -258,6 +271,12 @@ async function routes(app: FastifyInstance) {
               type: 'boolean',
               default: false,
               description: 'Include items limited to groups the requester is not in.'
+            },
+            locale: {
+              type: 'string',
+              maxLength: 10,
+              description:
+                "The locale the reader is browsing in, for the site's plugins: a display read (`X-Wiki-Display: 1`) that is not `full` runs their `navigation:items` transformers."
             }
           }
         },
@@ -269,7 +288,13 @@ async function routes(app: FastifyInstance) {
               ...navigationItem,
               properties: {
                 ...navigationItem.properties,
-                children: { type: 'array', items: navigationItem },
+                children: {
+                  type: 'array',
+                  items: {
+                    ...navigationItem,
+                    properties: { ...navigationItem.properties, decorations: pluginDecorations }
+                  }
+                },
                 targetPath: {
                   type: ['string', 'null'],
                   description:
@@ -285,6 +310,7 @@ async function routes(app: FastifyInstance) {
                   description:
                     "With `full`, on a `menu` item: whether there is a page at the target menu's location for `showLink` to link to."
                 },
+                decorations: pluginDecorations,
                 targetPage: {
                   type: 'string',
                   description:
@@ -317,7 +343,7 @@ async function routes(app: FastifyInstance) {
       }
       // -> A page that is not live is linked to only for whoever may see it so, as everywhere else
       const unpublished = unpublishedFor(req)
-      return WIKI.models.navigation.getNav(req.params.siteId, req.params.navId, {
+      const items = await WIKI.models.navigation.getNav(req.params.siteId, req.params.navId, {
         userGroups: req.apiKey
           ? req.apiKey.groupIds
           : req.session?.authenticated
@@ -328,6 +354,10 @@ async function routes(app: FastifyInstance) {
           mayOnPage(req, 'read:pages', page) &&
           (page.isLive || (unpublished !== false && unpublished(page)))
       })
+      // -> What the site's plugins change about it, for a reader's sidebar only -- never the editor's
+      return unfiltered
+        ? items
+        : transformMenu(req, req.params.siteId, req.params.navId, req.query.locale ?? null, items)
     }
   )
 
