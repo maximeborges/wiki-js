@@ -32,7 +32,8 @@ const RESYNC_EVENTS = [
   'reloadApprovals',
   'reloadStorageTargets',
   'reloadFeedbackBoards',
-  'reloadBlocks'
+  'reloadBlocks',
+  'reloadPlugins'
 ]
 
 /**

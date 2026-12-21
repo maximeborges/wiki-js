@@ -1,8 +1,10 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 
-import { normalizePagePath } from '../helpers/common.ts'
+import { audit } from '../helpers/audit.ts'
+import { isSensitiveMask, maskSensitiveProps, normalizePagePath } from '../helpers/common.ts'
 import { resolveLink } from '../helpers/pageLinks.ts'
 import {
+  coercePluginConfig,
   runHandler,
   runResolvers,
   runValidators,
@@ -15,8 +17,8 @@ import { mayKnowOfPage, mayOnPage, pagePermissionsFor, unpublishedFor } from './
 
 /**
  * The request half of plugins: the context a handler is handed, the display-read rule, the
- * re-reading of what a transformer answers, and the routes -- a plugin's own read-only queries. The
- * rules themselves are in `helpers/plugins.ts`.
+ * re-reading of what a transformer answers, and the routes -- the admin area's list and settings, and
+ * a plugin's own read-only queries. The rules themselves are in `helpers/plugins.ts`.
  */
 
 /**
@@ -681,7 +683,227 @@ export function validateWithPlugins(
 // Routes
 // ---------------------------------------------------------------------------------------------------
 
+const siteParams = {
+  type: 'object',
+  properties: { siteId: { type: 'string', format: 'uuid' } },
+  required: ['siteId']
+}
+
 async function routes(app: FastifyInstance) {
+  /**
+   * LIST PLUGINS
+   */
+  app.get<{ Params: { siteId: string } }>(
+    '/sites/:siteId/plugins',
+    {
+      config: {
+        permissions: ['manage:sites']
+      },
+      schema: {
+        summary: 'List plugins',
+        description:
+          "Every plugin found in the plugins directory at startup, loaded or not -- one written for another plugin API version, or whose definition is wrong, is listed with the reason -- with this site's settings for it. Sensitive settings read back masked.",
+        tags: ['Plugins'],
+        params: siteParams,
+        response: {
+          200: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string' },
+                title: { type: 'string' },
+                description: { type: 'string' },
+                author: { type: 'string' },
+                version: { type: 'string' },
+                apiVersion: { type: ['number', 'null'] },
+                status: { type: 'string', enum: ['loaded', 'unsupported', 'invalid'] },
+                reason: { type: 'string' },
+                elements: { type: 'array', items: { type: 'string' } },
+                transformers: { type: 'array', items: { type: 'string' } },
+                validators: { type: 'array', items: { type: 'string' } },
+                events: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'The webhook events its observers subscribe to.'
+                },
+                queries: { type: 'array', items: { type: 'string' } },
+                reloadError: {
+                  type: ['string', 'null'],
+                  description:
+                    'Why the last reload could not load it, where the previous version was kept running.'
+                },
+                props: { type: 'object', additionalProperties: true },
+                isEnabled: { type: 'boolean' },
+                order: { type: 'integer' },
+                config: { type: 'object', additionalProperties: true }
+              }
+            }
+          }
+        }
+      }
+    },
+    async (req, reply) => {
+      if (!WIKI.sites[req.params.siteId]) {
+        return reply.notFound('This site does not exist.')
+      }
+      const settings = WIKI.models.plugins.settingsFor(req.params.siteId)
+      return WIKI.models.plugins.list().map((plugin) => {
+        const props = WIKI.models.plugins.propsOf(plugin.key)
+        const own = settings[plugin.key] ?? {}
+        const mod = plugin.module ?? {}
+        return {
+          key: plugin.key,
+          title: plugin.definition?.title ?? plugin.key,
+          description: plugin.definition?.description ?? '',
+          author: plugin.definition?.author ?? '',
+          version: plugin.definition?.version ?? '',
+          apiVersion: plugin.definition?.apiVersion ?? null,
+          status: plugin.status,
+          reason: plugin.reason,
+          elements: Object.keys(plugin.definition?.elements ?? {}),
+          transformers: Object.keys(mod.transformers ?? {}),
+          validators: Object.keys(mod.validators ?? {}),
+          events: plugin.definition?.events ?? [],
+          queries: Object.keys(mod.queries ?? {}),
+          reloadError: plugin.reloadError,
+          props,
+          isEnabled: plugin.status === 'loaded' && own.isEnabled === true,
+          order: own.order ?? 0,
+          config: maskSensitiveProps(props, {
+            ...WIKI.models.plugins.defaultsOf(plugin.key),
+            ...own.config
+          })
+        }
+      })
+    }
+  )
+
+  /**
+   * RELOAD PLUGINS
+   */
+  app.post(
+    '/plugins/reload',
+    {
+      config: {
+        permissions: ['manage:system']
+      },
+      schema: {
+        summary: 'Reload plugins',
+        description:
+          "Reads the plugins directory again without a restart, on this instance and -- through the `reloadPlugins` event -- on every other, as installing a content block does. The new set is loaded completely, then swapped in at once; a plugin that was running and fails to load again keeps running as it was, with the error in `reloadError`. Server handlers change at once; a plugin's interface elements on the next full page load, since a browser cannot redefine a custom element it already has. `manage:system`, since what runs is code from the server's disk.",
+        tags: ['Plugins'],
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              ok: { type: 'boolean' },
+              plugins: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    key: { type: 'string' },
+                    status: { type: 'string' },
+                    reason: { type: 'string' },
+                    reloadError: { type: ['string', 'null'] }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    async (req) => {
+      const plugins = await WIKI.models.plugins.reload()
+      await audit(req, 'admin', 'reloadPlugins', {
+        plugins: plugins.map(({ key, status, reloadError }) => ({ key, status, reloadError }))
+      })
+      return {
+        ok: true,
+        plugins: plugins.map(({ key, status, reason, reloadError }) => ({
+          key,
+          status,
+          reason,
+          reloadError
+        }))
+      }
+    }
+  )
+
+  /**
+   * UPDATE A PLUGIN'S SETTINGS ON A SITE
+   */
+  app.put<{
+    Params: { siteId: string; key: string }
+    Body: { isEnabled?: boolean; order?: number; config?: Record<string, unknown> }
+  }>(
+    '/sites/:siteId/plugins/:key',
+    {
+      config: {
+        permissions: ['manage:sites']
+      },
+      schema: {
+        summary: "Update a plugin's settings on a site",
+        description:
+          "Turns a loaded plugin on or off for this site, sets the order it runs in among the site's plugins (lowest first), and saves its settings -- only the props its definition declares, each held to its type. A sensitive setting posted back as the mask keeps its stored value.",
+        tags: ['Plugins'],
+        params: {
+          type: 'object',
+          properties: {
+            siteId: { type: 'string', format: 'uuid' },
+            key: { type: 'string', maxLength: 50 }
+          },
+          required: ['siteId', 'key']
+        },
+        body: {
+          type: 'object',
+          properties: {
+            isEnabled: { type: 'boolean' },
+            order: { type: 'integer', minimum: 0, maximum: 1000 },
+            config: { type: 'object', additionalProperties: true }
+          }
+        },
+        response: {
+          200: {
+            type: 'object',
+            properties: { ok: { type: 'boolean' }, message: { type: 'string' } }
+          }
+        }
+      }
+    },
+    async (req, reply) => {
+      const { siteId, key } = req.params
+      const plugin = WIKI.models.plugins.get(key)
+      if (!WIKI.sites[siteId] || !plugin) {
+        return reply.notFound('This plugin does not exist.')
+      }
+      if (plugin.status !== 'loaded' && req.body.isEnabled) {
+        return reply.badRequest(`This plugin cannot be enabled: ${plugin.reason}`)
+      }
+      const props = WIKI.models.plugins.propsOf(key)
+      const stored = WIKI.models.plugins.settingsFor(siteId)[key] ?? {}
+      const posted = { ...req.body.config }
+      // -> The mask is "unchanged", as for every module's sensitive props
+      for (const [name, prop] of Object.entries(props)) {
+        if (isSensitiveMask(prop, posted[name])) {
+          posted[name] = stored.config?.[name] ?? ''
+        }
+      }
+      const next = {
+        isEnabled: req.body.isEnabled ?? stored.isEnabled ?? false,
+        order: req.body.order ?? stored.order ?? 0,
+        config: req.body.config
+          ? { ...stored.config, ...coercePluginConfig(props, posted) }
+          : (stored.config ?? {})
+      }
+      await WIKI.models.sites.updateSite(siteId, { config: { plugins: { [key]: next } } })
+      await audit(req, 'admin', 'updatePlugin', { siteId, key, isEnabled: next.isEnabled })
+      return { ok: true, message: 'Plugin settings saved.' }
+    }
+  )
+
   /**
    * RUN A PLUGIN QUERY
    */

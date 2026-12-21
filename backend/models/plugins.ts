@@ -13,6 +13,7 @@ import { HOOK_EVENTS } from './hooks.ts'
 import {
   activePlugins,
   checkDefinition,
+  keepOnFailure,
   runObservers,
   type ActivePlugin,
   type LoadedPlugin,
@@ -45,11 +46,15 @@ async function readStrings(dir: string): Promise<Record<string, Record<string, s
  * Plugins model
  *
  * Reads the plugins directory (`pluginsPath` in config.yml, `/wiki/plugins` by default — where a
- * container mounts it) at startup, and answers which plugins a site has enabled. The rules — what a
- * definition must say, how handlers are run, what a failure means — are in `helpers/plugins.ts`.
+ * container mounts it) at startup and on a reload, and answers which plugins a site has enabled. The rules —
+ * what a definition must say, how handlers are run, what a failure means — are in
+ * `helpers/plugins.ts`.
  */
 class Plugins {
-  /** Every plugin found, loaded or not, by key. */
+  /**
+   * Every plugin found, loaded or not, by key -- replaced whole by a reload, never edited in place,
+   * so that a request in flight sees one set from start to end.
+   */
   private plugins = new Map<string, LoadedPlugin>()
 
   /** Where plugins are read from, absolute. */
@@ -63,9 +68,33 @@ class Plugins {
     this.logSet()
   }
 
+  /**
+   * Read the plugins directory again, without a restart: Admin → Plugins → Reload, and the
+   * `reloadPlugins` event on every other instance (see `core/maintenance.ts`), as content blocks do.
+   *
+   * The new set is loaded completely before anything changes, then swapped in at once. A plugin that
+   * was running and fails to load again keeps running as it was, with the error kept for the admin
+   * area (`keepOnFailure`); a new server half is imported under a hash of its bytes, which is what
+   * gets past Node's module cache.
+   *
+   * @param emit Tell the other instances -- false when this IS the event from another instance.
+   */
+  async reload({ emit = true }: { emit?: boolean } = {}): Promise<LoadedPlugin[]> {
+    this.plugins = keepOnFailure(this.plugins, await this.readFromDisk())
+    this.logSet()
+    if (emit) {
+      WIKI.events.outbound.emit('reloadPlugins')
+    }
+    return this.list()
+  }
+
   private logSet() {
     for (const plugin of this.plugins.values()) {
-      if (plugin.status === 'loaded') {
+      if (plugin.reloadError) {
+        WIKI.logger.warn(
+          `Plugin ${plugin.key}: reload failed, previous version kept: ${plugin.reloadError}`
+        )
+      } else if (plugin.status === 'loaded') {
         WIKI.logger.info(`Plugin ${plugin.key}: [ LOADED ]`)
       } else {
         WIKI.logger.warn(`Plugin ${plugin.key}: not loaded (${plugin.status}): ${plugin.reason}`)
@@ -118,7 +147,8 @@ class Plugins {
       path: dir,
       props: {},
       strings: {},
-      hash: ''
+      hash: '',
+      reloadError: null
     }
     try {
       const checked = checkDefinition(
@@ -161,7 +191,7 @@ class Plugins {
     return plugin
   }
 
-  /** Every plugin found, loaded or not. */
+  /** Every plugin found, loaded or not, for the admin area. */
   list(): LoadedPlugin[] {
     return [...this.plugins.values()]
   }

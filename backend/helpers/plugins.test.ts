@@ -11,11 +11,13 @@ import { describe, test } from 'node:test'
 import {
   activePlugins,
   checkDefinition,
+  coercePluginConfig,
   runHandler,
   runObservers,
   runResolvers,
   runTransformers,
   runValidators,
+  keepOnFailure,
   type LoadedPlugin,
   type PluginDefinition,
   type PluginModule
@@ -38,7 +40,8 @@ function plugin(
     path: '',
     props: {},
     strings: {},
-    hash: ''
+    hash: '',
+    reloadError: null
   }
 }
 
@@ -326,5 +329,52 @@ describe('validators and observers', () => {
     )
     assert.deepEqual(heard, ['one:a', 'two:a'])
     assert.equal(event.path, 'a')
+  })
+})
+
+describe('keepOnFailure', () => {
+  test('a running plugin that fails to reload keeps running, with the error; others take the new set', () => {
+    const old = plugin('kept', { transformers: {} })
+    const before = new Map([
+      ['kept', old],
+      ['updated', plugin('updated', {})]
+    ])
+    const broken = { ...plugin('kept', {}), status: 'invalid' as const, reason: 'SyntaxError' }
+    const newer = { ...plugin('updated', {}), hash: 'new' }
+    const fresh = { ...plugin('fresh', {}), status: 'invalid' as const, reason: 'bad yaml' }
+    const after = keepOnFailure(
+      before,
+      new Map([
+        ['kept', broken],
+        ['updated', newer],
+        ['fresh', fresh]
+      ])
+    )
+    assert.equal(after.get('kept')?.module, old.module)
+    assert.equal(after.get('kept')?.status, 'loaded')
+    assert.equal(after.get('kept')?.reloadError, 'SyntaxError')
+    assert.equal(after.get('updated')?.hash, 'new')
+    assert.equal(after.get('fresh')?.status, 'invalid')
+  })
+
+  test('a plugin no longer on disk is gone', () => {
+    const after = keepOnFailure(new Map([['gone', plugin('gone', {})]]), new Map())
+    assert.equal(after.size, 0)
+  })
+})
+
+describe('coercePluginConfig', () => {
+  test('only declared settings, each held to its type', () => {
+    assert.deepEqual(
+      coercePluginConfig(
+        {
+          on: { type: 'boolean', default: false },
+          count: { type: 'number', default: 3 },
+          name: { type: 'string', default: '' }
+        },
+        { on: 'true', count: 'x', name: 5, extra: 'dropped' }
+      ),
+      { on: true, count: 3, name: '5' }
+    )
   })
 })

@@ -144,6 +144,8 @@ export const AUDIT_ACTIONS = {
     'sendTestEmail',
     'updatePageNavigation',
     'updateNavigation',
+    'updatePlugin',
+    'reloadPlugins',
     'deleteNavigation',
     'runScheduledTask',
     'cancelJob',

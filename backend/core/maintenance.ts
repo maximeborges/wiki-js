@@ -126,5 +126,9 @@ export default {
       await WIKI.models.blocks.refreshCustomIndex()
       await WIKI.models.blocks.sweepCache()
     })
+    // -> Another instance reloaded the plugins directory: read it again here, as it did
+    WIKI.events.inbound.on('reloadPlugins', async () => {
+      await WIKI.models.plugins.reload({ emit: false })
+    })
   }
 }

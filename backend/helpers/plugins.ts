@@ -1,12 +1,14 @@
 /**
- * Plugins: features that live outside the core, loaded from a directory on disk at startup.
+ * Plugins: features that live outside the core, loaded from a directory on disk -- at startup, and
+ * again on a reload, as content blocks are installed without a restart.
  *
  * **`dev/specs/plugins.md` is the contract**: the folder layout, `definition.yml`, the hooks and their
  * exact shapes, the mount places, the security rules and the reload semantics. This file holds the
  * rules that can be stated without the database or `WIKI`, so that they can be tested alone:
- * checking a definition, choosing and ordering a site's plugins, and running handlers so that one
- * that fails is one that is off. `models/plugins.ts` reads the disk; `api/plugins.ts` builds the
- * context and re-reads what a transformer answers.
+ * checking a definition, choosing and ordering a site's plugins, running handlers so that one that
+ * fails is one that is off, and keeping a running plugin when a reload cannot load it again.
+ * `models/plugins.ts` reads the disk; `api/plugins.ts` builds the context and re-reads what a
+ * transformer answers.
  *
  * In short: transformers (`page:resolve`, `navigation:items`, `tree:browse`, `tree:pages`) adjust what
  * a reader is shown, on display reads only, by returning references the core reads again as the
@@ -96,6 +98,11 @@ export interface LoadedPlugin {
   strings: Record<string, Record<string, string>>
   /** A hash of its `server.js`, which the module was imported under. Empty for one without. */
   hash: string
+  /**
+   * Why the last reload could not load it, where it was kept running as it was before. Null
+   * otherwise. See `keepOnFailure`.
+   */
+  reloadError: string | null
 }
 
 /** A site's settings for one plugin, as stored under `plugins.<key>` in its config. */
@@ -366,4 +373,55 @@ export async function runObservers(
       )
     }
   }
+}
+
+/**
+ * A plugin's settings as an administrator saved them, held to its declared props: only declared keys,
+ * each coerced to its declared type. What comes back is what is stored.
+ */
+export function coercePluginConfig(
+  props: Record<string, { type: string; default: unknown }>,
+  input: Record<string, unknown> | undefined
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, prop] of Object.entries(props)) {
+    if (!input || !(key in input)) {
+      continue
+    }
+    const value = input[key]
+    switch (prop.type) {
+      case 'boolean':
+        out[key] = value === true || value === 'true'
+        break
+      case 'number':
+        out[key] = Number.isFinite(Number(value)) ? Number(value) : prop.default
+        break
+      default:
+        out[key] = value == null ? '' : String(value)
+    }
+  }
+  return out
+}
+
+/**
+ * The set of plugins a reload ends with: the one just read from disk, except that a plugin which was
+ * running and could not be loaded again keeps running as it was, with why on `reloadError` -- so a
+ * broken update never takes a working plugin away. One that was not running before has nothing to
+ * fall back to and is listed as it was found.
+ */
+export function keepOnFailure(
+  previous: Map<string, LoadedPlugin>,
+  next: Map<string, LoadedPlugin>
+): Map<string, LoadedPlugin> {
+  const out = new Map<string, LoadedPlugin>()
+  for (const [key, plugin] of next) {
+    const before = previous.get(key)
+    out.set(
+      key,
+      plugin.status !== 'loaded' && before?.status === 'loaded'
+        ? { ...before, reloadError: plugin.reason }
+        : plugin
+    )
+  }
+  return out
 }
