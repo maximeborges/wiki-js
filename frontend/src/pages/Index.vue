@@ -116,6 +116,17 @@
           land where it should: the scrollport starts under the strip, so a heading jumped to is not
           jumped to underneath it.
         -->
+        <!--
+          The site's plugins' word on the page as a whole (`page:aboveArticle`): here, at the top of
+          the column, only for the pages with no article body to put it in -- a base and a locked
+          page; everywhere else it is the first thing in the article (below). Inset evenly on every
+          side, so it does not run into the strip or the view under it.
+        -->
+        <plugin-mount
+          v-if="showPluginsAbove && (isBase || pageStore.isLocked)"
+          place="page:aboveArticle"
+          :props="pluginPageProps"
+          element-class="m-2 sm:m-4" />
         <page-view-tabs
           v-if="showTalkTab || showLinksTab"
           :model-value="activeView"
@@ -234,6 +245,15 @@
               since it is the lid of the column and is drawn to its edges whatever the theme says.
             -->
             <div class="page-measure">
+              <!--
+                The site's plugins' word on the page as a whole: above everything else in the article,
+                where `.page-lifecycle-banner` sits and spaced like it.
+              -->
+              <plugin-mount
+                v-if="showPluginsAbove"
+                place="page:aboveArticle"
+                :props="pluginPageProps"
+                element-class="mb-4" />
               <!--
                 That this page is a post, and of what. A wiki page and a blog post look identical
                 otherwise -- the breadcrumbs above name the folder rather than the blog, and nothing
@@ -855,6 +875,7 @@ const PageBase = defineAsyncComponent({
   loader: () => import('@/components/PageBase.vue'),
   loadingComponent: LoadingGeneric
 })
+const PluginMount = defineAsyncComponent(() => import('@/components/PluginMount.vue'))
 const PageLifecycleBanner = defineAsyncComponent(
   () => import('@/components/PageLifecycleBanner.vue')
 )
@@ -1132,6 +1153,19 @@ const isRedirect = computed(() => pageStore.editor === 'redirect')
  * and across its whole width -- no contents, tags or rating column beside a grid. See `PageBase.vue`.
  */
 const isBase = computed(() => pageStore.editor === 'base')
+/** Whether the site's plugins draw above the page: a page being read, not edited and not missing. */
+const showPluginsAbove = computed(
+  () => siteStore.plugins.length > 0 && !pageStore.notFound && !editorStore.isActive
+)
+/**
+ * A `page:aboveArticle` element's props: which page, and what a plugin said about showing it
+ * (`pluginResolution`). The rest of the page it reads from `WIKI_STATE.page`. See
+ * `dev/specs/plugins.md`.
+ */
+const pluginPageProps = computed(() => ({
+  pageId: pageStore.id,
+  resolution: pageStore.pluginResolution
+}))
 
 /*
   Whether a base is on screen as a base: its own layout, a header of its own (`BasePageHeader.vue`) in

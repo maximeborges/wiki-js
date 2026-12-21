@@ -355,6 +355,7 @@ async function loadBootstrap() {
     // -> Before the site: `applySiteInfo` resolves the site's active locale codes against this
     siteStore.installedLocales = data.locales ?? []
     siteStore.applySiteInfo(data.site)
+    siteStore.plugins = data.plugins ?? []
     flagsStore.apply(data.flags)
     authConfigStore.apply(data.auth)
     userStore.applyProfile(data.user)

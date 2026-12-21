@@ -3,6 +3,8 @@ import { defineStore } from 'pinia'
 import { pick } from 'es-toolkit/object'
 import { validate as uuidValidate } from 'uuid'
 
+import { DISPLAY_READ } from '@/helpers/plugins'
+
 import { useSiteStore } from './site'
 import { useEditorStore } from './editor'
 import { useUserStore } from './user'
@@ -292,6 +294,13 @@ export const usePageStore = defineStore('page', {
      * another language, and what the page properties panel edits as one set.
      */
     localeRelations: [],
+    /**
+     * Set when the page in this store is shown in place of one the reader could see nothing at,
+     * because a plugin said so: `{ plugin, locale, data }`, the locale being the one asked for. What
+     * the plugin's own element on the page view shows. Everything else here is the page actually
+     * shown, which is what an edit, the history or the discussion act on. Null otherwise.
+     */
+    pluginResolution: null,
     render: '',
     /**
      * Whether `render` above is HTML an editor in this session produced, rather than the page's own.
@@ -378,6 +387,13 @@ export const usePageStore = defineStore('page', {
         return result
       }, [])
     },
+    /**
+     * The locale whose address the reader is at: the page's own -- except on a page a plugin showed in
+     * place of one asked for in another locale (`pluginResolution`), where it is the locale asked for.
+     * What the navigation beside the page is drawn in and leads into, so that a reader browsing in
+     * English is kept among English addresses.
+     */
+    readingLocale: (state) => state.pluginResolution?.locale ?? state.locale,
     folderPath: (state) => {
       return state.path.split('/').slice(0, -1).join('/')
     },
@@ -448,6 +464,8 @@ export const usePageStore = defineStore('page', {
         const pageData = await API_CLIENT.get(
           `sites/${siteStore.id}/pages/${id ?? fastHash(normalizePath(path))}`,
           {
+            // -> A reader's page view, which the site's plugins may have a say in
+            headers: DISPLAY_READ,
             searchParams: {
               withContent,
               // -> Absent means the site's primary locale, which is what an unprefixed URL addresses
@@ -476,6 +494,7 @@ export const usePageStore = defineStore('page', {
             localeRelations: (pageData.localeRelations ?? []).map((r) =>
               pick(r, ['locale', 'path', 'title'])
             ),
+            pluginResolution: pageData.pluginResolution ?? null,
             tocDepth: pick(pageData.tocDepth, ['min', 'max']),
             /*
               The absence of a page is not something the reply carries -- it is what the page view
@@ -676,6 +695,7 @@ export const usePageStore = defineStore('page', {
           tags: [],
           relations: [],
           localeRelations: [],
+          pluginResolution: null,
           scriptJsLoad: '',
           scriptJsUnload: '',
           scriptCss: '',
@@ -886,6 +906,8 @@ export const usePageStore = defineStore('page', {
         // -> A page being created is in no translation set yet, whatever the page it was started from
         //    belonged to -- a copy included, whose set already holds a page for this locale
         localeRelations: [],
+        // -> Nor shown in place of anything: it is the page being written
+        pluginResolution: null,
         tags: props.tags ?? [],
         allowBacklinks: props.allowBacklinks ?? true,
         allowComments: props.allowComments ?? true,
@@ -1029,6 +1051,38 @@ export const usePageStore = defineStore('page', {
       } catch (err) {
         console.warn(err)
         throw err
+      }
+    },
+    /**
+     * PAGE - DUPLICATE INTO A LOCALE
+     *
+     * Open the editor on a copy of a page, at a path in a locale -- how a translation starts, and what
+     * a plugin's element asks for through `WIKI_STATE.page`, as a block reaches the app (see
+     * `dev/specs/plugins.md`).
+     * Nothing is written until it is saved, and the save is checked at the new page's own path and
+     * locale like any other.
+     *
+     * The copy is also put in the source page's set of translations, so that the locale selector takes
+     * readers between the two once it is saved -- but only where the reader may edit the source (the
+     * page on screen, whose permissions the user store holds), since joining a page's set changes what
+     * that page's readers are offered and the server refuses the whole save otherwise; not for a base,
+     * which is never translated; and not where the set already holds a page in that locale.
+     */
+    async pageDuplicateInto({ pageId, locale, path, title }) {
+      if (!pageId || !locale || typeof path !== 'string') {
+        return
+      }
+      const isSource = pageId === this.id
+      const source = { locale: this.locale, path: this.path, title: this.title }
+      // -> Decided before the copy is opened, which swaps the permissions for the new page's path
+      const relate =
+        isSource &&
+        useUserStore().pagePermissions.includes('write:pages') &&
+        this.editor !== 'base' &&
+        !this.localeRelations.some((rel) => rel.locale === locale)
+      await this.pageDuplicate({ sourcePageId: pageId, title: title ?? this.title, path, locale })
+      if (relate) {
+        this.localeRelations = [{ locale: source.locale, path: source.path, title: source.title }]
       }
     },
     /**

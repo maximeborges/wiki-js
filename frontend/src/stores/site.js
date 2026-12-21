@@ -2,6 +2,8 @@ import { defineStore } from 'pinia'
 
 import { sortBy } from 'es-toolkit/array'
 
+import { DISPLAY_READ, loadPluginElement, pluginString } from '@/helpers/plugins'
+
 import { useCommonStore } from './common'
 import { useFlagsStore } from './flags'
 import { useUserStore } from './user'
@@ -231,6 +233,11 @@ export const useSiteStore = defineStore('site', {
     },
     /** Every installed locale, as this wiki refers to it. Empty until the app has bootstrapped. */
     installedLocales: [],
+    /**
+     * The plugins this site runs, in the order it runs them: each one's interface elements by the place
+     * it mounts them, and its strings. From the bootstrap. See `helpers/plugins.js`.
+     */
+    plugins: [],
     locales: {
       primary: 'en',
       showMenu: true,
@@ -502,6 +509,18 @@ export const useSiteStore = defineStore('site', {
         : null
     },
     /**
+     * One of a plugin's own strings (its `locales/<code>.json`), in the interface's language -- what
+     * a plugin's element words itself with, reaching this store as `WIKI_STATE.site`, as a block does.
+     * `{name}` placeholders are filled from `vars`.
+     */
+    pluginString() {
+      const commonStore = useCommonStore()
+      return (key, name, vars) => {
+        const plugin = this.plugins.find((it) => it.key === key)
+        return plugin ? pluginString(plugin, commonStore.locale, name, vars) : name
+      }
+    },
+    /**
      * Where home is for the reader — `/` on a single-locale wiki, `/fr/` for somebody reading the
      * French half of a wiki whose primary locale is English.
      *
@@ -711,6 +730,26 @@ export const useSiteStore = defineStore('site', {
       this.tagsLoaded = false
     },
     /**
+     * One menu's items as the sidebar shows them -- the one request every sidebar read goes through:
+     * a display read, for the reader's locale, so that the site's plugins have their say about it.
+     */
+    requestNavigation(id) {
+      return API_CLIENT.get(`sites/${this.id}/navigation/${id}`, {
+        headers: DISPLAY_READ,
+        searchParams: { locale: this.readerLocale }
+      }).json()
+    },
+    /**
+     * The tag of a plugin's element for a place, once its module has loaded -- or null. For a plugin's
+     * element drawing what another plugin hangs on a navigation entry (a `sidebar:body` element
+     * drawing `decorations`), which cannot know that plugin's module. See `dev/specs/plugins.md`.
+     */
+    pluginElement(key, place) {
+      const plugin = this.plugins.find((it) => it.key === key)
+      const element = plugin?.elements?.[place]
+      return element ? loadPluginElement(plugin, element) : Promise.resolve(null)
+    },
+    /**
      * Load the sidebar menu a page resolves to.
      *
      * @param id The page's `navigationId`, which addresses either a tree entry that overrides the menu
@@ -720,14 +759,12 @@ export const useSiteStore = defineStore('site', {
       // -> The menu's "Go up" is asked for alongside it and drawn with it: shown a moment after the
       //    items, it would push every one of them down as it arrived
       const [items, navParent] = await Promise.all([
-        API_CLIENT.get(`sites/${this.id}/navigation/${id}`)
-          .json()
-          .catch((err) => {
-            // -> An empty sidebar is the right outcome for a menu nobody has set up, rather than an
-            //    error in front of a reader who cannot act on it
-            console.warn(err.message)
-            return null
-          }),
+        this.requestNavigation(id).catch((err) => {
+          // -> An empty sidebar is the right outcome for a menu nobody has set up, rather than an
+          //    error in front of a reader who cannot act on it
+          console.warn(err.message)
+          return null
+        }),
         this.fetchNavigationParent(id)
       ])
       this.$patch((state) => {
@@ -808,7 +845,7 @@ export const useSiteStore = defineStore('site', {
         return
       }
       try {
-        const items = (await API_CLIENT.get(`sites/${this.id}/navigation/${id}`).json()) ?? []
+        const items = (await this.requestNavigation(id)) ?? []
         if (this.nav.currentId !== id || this.nav.stack.length > 0) {
           return
         }
@@ -828,7 +865,7 @@ export const useSiteStore = defineStore('site', {
     async openNavigationMenu(id) {
       const from = this.nav.currentId
       try {
-        const items = await API_CLIENT.get(`sites/${this.id}/navigation/${id}`).json()
+        const items = await this.requestNavigation(id)
         if (this.nav.currentId !== from) {
           return
         }
