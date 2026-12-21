@@ -41,7 +41,7 @@ async function readStrings(dir: string): Promise<Record<string, Record<string, s
  *
  * Reads the plugins directory (`pluginsPath` in config.yml, `/wiki/plugins` by default — where a
  * container mounts it) at startup, and answers which plugins a site has enabled. The rules — what a
- * definition must say, the order a site runs its plugins in — are in `helpers/plugins.ts`.
+ * definition must say, how handlers are run, what a failure means — are in `helpers/plugins.ts`.
  */
 class Plugins {
   /** Every plugin found, loaded or not, by key. */

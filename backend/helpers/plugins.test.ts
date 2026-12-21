@@ -1,6 +1,6 @@
 /**
- * The plugin registry's rules: which definitions load, and which plugins a site runs and in what
- * order.
+ * The plugin registry's rules: which definitions load, which plugins a site runs and in what order,
+ * and what happens when a handler fails -- it is skipped, as if the plugin were off.
  *
  * `npm test` from `backend/`.
  */
@@ -11,10 +11,17 @@ import { describe, test } from 'node:test'
 import {
   activePlugins,
   checkDefinition,
+  runHandler,
+  runObservers,
+  runResolvers,
+  runTransformers,
+  runValidators,
   type LoadedPlugin,
   type PluginDefinition,
   type PluginModule
 } from './plugins.ts'
+
+const quiet = { warn: () => {} }
 
 function plugin(
   key: string,
@@ -123,5 +130,201 @@ describe('activePlugins', () => {
       activePlugins([a, b], { alpha: { isEnabled: false } }, () => ({})),
       []
     )
+  })
+})
+
+describe('runHandler', () => {
+  test('a handler that throws is skipped and logged', async () => {
+    const logged: string[] = []
+    const out = await runHandler(
+      'faulty',
+      'navigation:items',
+      () => {
+        throw new Error('boom')
+      },
+      { warn: (m) => logged.push(m) }
+    )
+    assert.equal(out, undefined)
+    assert.match(logged[0], /faulty.*navigation:items.*boom/)
+  })
+
+  test('a handler that does not answer in time is skipped', async () => {
+    const out = await runHandler('slow', 'page:resolve', () => new Promise(() => {}), quiet, 20)
+    assert.equal(out, undefined)
+  })
+})
+
+describe('runTransformers', () => {
+  const ctx = () => ({})
+  const active = (...modules: Array<[string, PluginModule]>) =>
+    modules.map(([key, module]) => ({ plugin: plugin(key, module), config: {} }))
+
+  test('each plugin is handed what the one before it answered', async () => {
+    const out = await runTransformers(
+      'tree:pages',
+      active(
+        ['one', { transformers: { 'tree:pages': (v: number[]) => [...v, 1] } }],
+        ['two', { transformers: { 'tree:pages': (v: number[]) => [...v, 2] } }]
+      ),
+      [0],
+      ctx,
+      quiet
+    )
+    assert.deepEqual(out, { value: [0, 1, 2], by: ['one', 'two'] })
+  })
+
+  test('a failing plugin leaves the value as it was, and the others still run', async () => {
+    const out = await runTransformers(
+      'tree:pages',
+      active(
+        [
+          'faulty',
+          {
+            transformers: {
+              'tree:pages': () => {
+                throw new Error('boom')
+              }
+            }
+          }
+        ],
+        ['two', { transformers: { 'tree:pages': (v: number[]) => [...v, 2] } }]
+      ),
+      [0],
+      ctx,
+      quiet
+    )
+    assert.deepEqual(out, { value: [0, 2], by: ['two'] })
+  })
+
+  test('no plugin with the hook is the value unchanged', async () => {
+    const out = await runTransformers('tree:pages', active(['idle', {}]), [0], ctx, quiet)
+    assert.deepEqual(out, { value: [0], by: [] })
+  })
+})
+
+describe('runResolvers', () => {
+  test('the first plugin to answer wins; a failing one is passed over', async () => {
+    const found = await runResolvers(
+      'page:resolve',
+      [
+        {
+          plugin: plugin('faulty', {
+            transformers: {
+              'page:resolve': () => {
+                throw new Error('boom')
+              }
+            }
+          }),
+          config: {}
+        },
+        { plugin: plugin('none', { transformers: { 'page:resolve': () => null } }), config: {} },
+        {
+          plugin: plugin('first', {
+            transformers: { 'page:resolve': () => ({ locale: 'fr-FR', path: 'a' }) }
+          }),
+          config: {}
+        },
+        {
+          plugin: plugin('second', {
+            transformers: { 'page:resolve': () => ({ locale: 'de', path: 'b' }) }
+          }),
+          config: {}
+        }
+      ],
+      { locale: 'en', path: 'a' },
+      () => ({}),
+      quiet
+    )
+    assert.deepEqual(found, { value: { locale: 'fr-FR', path: 'a' }, by: 'first' })
+  })
+})
+
+describe('validators and observers', () => {
+  test('the first refusal stops the action; a failing validator lets it through', async () => {
+    const refusal = await runValidators(
+      'page:create',
+      [
+        {
+          plugin: plugin('faulty', {
+            validators: {
+              'page:create': () => {
+                throw new Error('boom')
+              }
+            }
+          }),
+          config: {}
+        },
+        {
+          plugin: plugin('strict', {
+            validators: {
+              'page:create': (input: { page: { title: string } }) =>
+                input.page.title === 'Forbidden' ? 'Not that title.' : null
+            }
+          }),
+          config: {}
+        }
+      ],
+      { page: { title: 'Forbidden' } },
+      () => ({}),
+      quiet
+    )
+    assert.deepEqual(refusal, { plugin: 'strict', message: 'Not that title.' })
+  })
+
+  test('a validator cannot change the input it is handed', async () => {
+    const input = { page: { title: 'Kept' } }
+    await runValidators(
+      'page:create',
+      [
+        {
+          plugin: plugin('meddler', {
+            validators: {
+              'page:create': (v: { page: { title: string } }) => {
+                v.page.title = 'Changed'
+                return null
+              }
+            }
+          }),
+          config: {}
+        }
+      ],
+      input,
+      () => ({}),
+      quiet
+    )
+    assert.equal(input.page.title, 'Kept')
+  })
+
+  test('every subscribed observer hears the webhook event, on its own copy', async () => {
+    const heard: string[] = []
+    const event = { path: 'a' }
+    const observer = (key: string) => (e: { path: string }) => {
+      heard.push(`${key}:${e.path}`)
+      e.path = 'changed'
+    }
+    await runObservers(
+      'page:create',
+      [
+        {
+          plugin: plugin('one', { events: { 'page:create': observer('one') } }, 'loaded', [
+            'page:create'
+          ]),
+          config: {}
+        },
+        {
+          plugin: plugin('two', { events: { 'page:create': observer('two') } }, 'loaded', [
+            'page:create'
+          ]),
+          config: {}
+        },
+        // -> Has the handler but does not list the event: not subscribed
+        { plugin: plugin('three', { events: { 'page:create': observer('three') } }), config: {} }
+      ],
+      event,
+      () => ({}),
+      quiet
+    )
+    assert.deepEqual(heard, ['one:a', 'two:a'])
+    assert.equal(event.path, 'a')
   })
 })

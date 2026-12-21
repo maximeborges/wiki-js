@@ -4,12 +4,20 @@
  * **`dev/specs/plugins.md` is the contract**: the folder layout, `definition.yml`, the hooks and their
  * exact shapes, the mount places, the security rules and the reload semantics. This file holds the
  * rules that can be stated without the database or `WIKI`, so that they can be tested alone:
- * checking a definition, and choosing and ordering a site's plugins. `models/plugins.ts` reads the
- * disk.
+ * checking a definition, choosing and ordering a site's plugins, and running handlers so that one
+ * that fails is one that is off. `models/plugins.ts` reads the disk.
+ *
+ * In short: transformers (`page:resolve`, `navigation:items`, `tree:browse`, `tree:pages`) adjust what
+ * a reader is shown, on display reads only, by returning references the core reads again as the
+ * reader; validators may refuse a webhook action (`page:create`, `page:edit`) before it happens;
+ * observers subscribe to webhook events (`HOOK_EVENTS`) by name; queries answer a plugin's own element.
  */
 
 /** The plugin API versions this core can load. A definition naming another is listed, not loaded. */
 export const SUPPORTED_PLUGIN_API_VERSIONS = [1]
+
+/** How long a handler has before it is given up on, in milliseconds. */
+export const PLUGIN_HANDLER_TIMEOUT = 2000
 
 /** The interface places a plugin can put an element in. */
 export const PLUGIN_MOUNT_POINTS = [
@@ -195,4 +203,165 @@ export function activePlugins(
       plugin,
       config: { ...defaults(plugin), ...settings?.[plugin.key]?.config }
     }))
+}
+
+/** Where a failed handler is reported. */
+export interface PluginLog {
+  warn: (message: string) => void
+}
+
+/**
+ * Run one handler of one plugin: its answer, or `undefined` where it threw or did not answer within
+ * `timeout` — which the callers treat as the plugin not being there.
+ */
+export async function runHandler<T>(
+  key: string,
+  hook: string,
+  handler: () => T | Promise<T>,
+  log: PluginLog,
+  timeout = PLUGIN_HANDLER_TIMEOUT
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      Promise.resolve().then(handler),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out after ${timeout}ms`)), timeout)
+      })
+    ])
+  } catch (err: any) {
+    log.warn(`Plugin ${key}: ${hook} failed and was skipped: ${err?.message ?? err}`)
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Run a transformer through every active plugin that has one, each handed the previous one's output.
+ *
+ * A plugin whose handler fails, or answers `undefined`, leaves the value as it was handed in.
+ *
+ * @param contextFor The context for one plugin — its own settings, among the rest.
+ */
+export async function runTransformers<T>(
+  name: PluginTransformer,
+  active: ActivePlugin[],
+  input: T,
+  contextFor: (active: ActivePlugin) => unknown,
+  log: PluginLog,
+  timeout?: number
+): Promise<{ value: T; by: string[] }> {
+  let value = input
+  const by: string[] = []
+  for (const entry of active) {
+    const handler = entry.plugin.module?.transformers?.[name]
+    if (!handler) {
+      continue
+    }
+    const out = await runHandler(
+      entry.plugin.key,
+      name,
+      () => handler(value, contextFor(entry)) as T,
+      log,
+      timeout
+    )
+    if (out !== undefined) {
+      value = out
+      by.push(entry.plugin.key)
+    }
+  }
+  return { value, by }
+}
+
+/**
+ * Ask a resolver of every active plugin, in order, until one answers: the first non-null answer, with
+ * the plugin that gave it — or null where none did.
+ */
+export async function runResolvers<T>(
+  name: PluginTransformer,
+  active: ActivePlugin[],
+  input: unknown,
+  contextFor: (active: ActivePlugin) => unknown,
+  log: PluginLog,
+  timeout?: number
+): Promise<{ value: T; by: string } | null> {
+  for (const entry of active) {
+    const handler = entry.plugin.module?.transformers?.[name]
+    if (!handler) {
+      continue
+    }
+    const out = await runHandler(
+      entry.plugin.key,
+      name,
+      () => handler(input, contextFor(entry)) as T,
+      log,
+      timeout
+    )
+    if (out != null) {
+      return { value: out, by: entry.plugin.key }
+    }
+  }
+  return null
+}
+
+/**
+ * Ask every active plugin's validator: the first refusal, as `{ plugin, message }`, or null. A
+ * validator refuses by answering a non-empty string; anything else lets the action through. One that
+ * fails lets it through as well -- a broken plugin must not lock a wiki's editors out.
+ */
+export async function runValidators(
+  name: PluginValidator,
+  active: ActivePlugin[],
+  input: unknown,
+  contextFor: (active: ActivePlugin) => unknown,
+  log: PluginLog,
+  timeout?: number
+): Promise<{ plugin: string; message: string } | null> {
+  for (const entry of active) {
+    const handler = entry.plugin.module?.validators?.[name]
+    if (!handler) {
+      continue
+    }
+    const out = await runHandler(
+      entry.plugin.key,
+      name,
+      () => handler(structuredClone(input), contextFor(entry)),
+      log,
+      timeout
+    )
+    if (typeof out === 'string' && out.trim()) {
+      return { plugin: entry.plugin.key, message: out.trim() }
+    }
+  }
+  return null
+}
+
+/**
+ * Tell every active plugin subscribed to a webhook event (`events` in its definition). Each is handed
+ * its own copy of the event, so that none can change what the next one -- or the core -- sees; their
+ * answers are ignored.
+ */
+export async function runObservers(
+  name: string,
+  active: ActivePlugin[],
+  input: unknown,
+  contextFor: (active: ActivePlugin) => unknown,
+  log: PluginLog,
+  timeout?: number
+): Promise<void> {
+  for (const entry of active) {
+    const handler = entry.plugin.definition?.events.includes(name)
+      ? entry.plugin.module?.events?.[name]
+      : undefined
+    if (handler) {
+      await runHandler(
+        entry.plugin.key,
+        name,
+        () => handler(structuredClone(input), contextFor(entry)),
+        log,
+        timeout
+      )
+    }
+  }
 }
