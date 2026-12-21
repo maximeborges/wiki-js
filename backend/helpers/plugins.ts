@@ -6,7 +6,7 @@
  * rules that can be stated without the database or `WIKI`, so that they can be tested alone:
  * checking a definition, choosing and ordering a site's plugins, and running handlers so that one
  * that fails is one that is off. `models/plugins.ts` reads the disk; `api/plugins.ts` builds the
- * context a handler is handed.
+ * context and re-reads what a transformer answers.
  *
  * In short: transformers (`page:resolve`, `navigation:items`, `tree:browse`, `tree:pages`) adjust what
  * a reader is shown, on display reads only, by returning references the core reads again as the

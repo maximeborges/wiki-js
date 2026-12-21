@@ -15,7 +15,7 @@ import { requestUserId } from '../helpers/requester.ts'
 import { maySeeUnpublished, maySeeUnpublishedAnywhere } from '../helpers/publishing.ts'
 import { generatePathHash, normalizePagePath, pagePathToWrite } from '../helpers/common.ts'
 import { limitAuthAttempts, limitRenders } from '../helpers/rateLimit.ts'
-import { validateWithPlugins } from './plugins.ts'
+import { resolveMissingPage, validateWithPlugins } from './plugins.ts'
 
 /** Comma-separated query lists, which is how the browser sends a multi-valued filter here. */
 function splitList(value?: string): string[] {
@@ -1125,26 +1125,30 @@ async function routes(app: FastifyInstance) {
     async (req, reply) => {
       const isId = uuidValidate(req.params.pageIdOrHash)
       const actor = actorFrom(req)
-      const page = await WIKI.models.pages.getPage({
-        siteId: req.params.siteId,
-        ...(isId ? { id: req.params.pageIdOrHash } : { hash: req.params.pageIdOrHash }),
-        locale: req.query.locale,
-        /*
+      // -> Read the same way for the page asked for and for one a plugin shows instead
+      const loadPage = (locale: string | undefined, idOrHash: string) =>
+        WIKI.models.pages.getPage({
+          siteId: req.params.siteId,
+          ...(isId ? { id: idOrHash } : { hash: idOrHash }),
+          locale,
+          /*
           -> The source is a page rule's to grant, not a session's to have: `mayReadSource` is the
              whole of it, and the guests group holds it wherever a rule says so. Asked as a predicate
              because the answer depends on the page, which a request addressing one by hash does not
              have in hand yet.
         */
-        withContent: req.query.withContent
-          ? (target: RulePageRef) => mayReadSource(req, target)
-          : false,
-        // -> A draft, or a scheduled page outside its window, is not there for anybody who may not
-        //    edit it — which is what keeps its render and its source alike from a reader
-        unpublished: unpublishedFor(req),
-        // -> Answered once the page is known, since a hash does not say which page it is yet
-        unlocked: (target) => unlockedFor(req, target),
-        withPassword: (target: RulePageRef) => mayBypassPassword(req, target)
-      })
+          withContent: req.query.withContent
+            ? (target: RulePageRef) => mayReadSource(req, target)
+            : false,
+          // -> A draft, or a scheduled page outside its window, is not there for anybody who may not
+          //    edit it — which is what keeps its render and its source alike from a reader
+          unpublished: unpublishedFor(req),
+          // -> Answered once the page is known, since a hash does not say which page it is yet
+          unlocked: (target) => unlockedFor(req, target),
+          withPassword: (target: RulePageRef) => mayBypassPassword(req, target)
+        })
+      let page = await loadPage(req.query.locale, req.params.pageIdOrHash)
+      let pluginResolution: { plugin: string; locale: string; data: unknown } | null = null
       if (!page || !mayOnPage(req, 'read:pages', page)) {
         /*
           Refused and absent are told apart by the path the reader asked for, never by the page: a
@@ -1164,7 +1168,30 @@ async function routes(app: FastifyInstance) {
             return reply.forbidden('You are not allowed to read this page.')
           }
         }
-        return reply.notFound('This page does not exist.')
+        /*
+          A page view asking for a path the reader may see nothing at: a plugin may name another page
+          to show instead (`page:resolve`), which is read exactly as this one was -- so it is reached
+          only where nothing visible is here, hidden and missing alike, and a page the reader may not
+          see either is the same 404.
+        */
+        const resolved =
+          !isId && req.query.path !== undefined
+            ? await resolveMissingPage(
+                req,
+                req.params.siteId,
+                {
+                  locale: req.query.locale || WIKI.models.pages.defaultLocale(req.params.siteId),
+                  path: normalizePagePath(req.query.path) || 'home'
+                },
+                (locale, path) => loadPage(locale, generatePathHash(path)),
+                (target) => mayOnPage(req, 'read:pages', target)
+              )
+            : null
+        if (!resolved) {
+          return reply.notFound('This page does not exist.')
+        }
+        page = resolved.page
+        pluginResolution = resolved.resolution
       }
       /*
         The reader's own standing on this page, carried back with it.
@@ -1274,6 +1301,7 @@ async function routes(app: FastifyInstance) {
       return {
         ...pageFields,
         localeRelations: readableCounterparts(req, page),
+        pluginResolution,
         commentsCount,
         // -> Off the totals cached on the row just loaded, so no aggregate per view
         rating: ratingMode ? WIKI.models.pageRatings.summaryFromCache(ratings, ratingMode) : null,

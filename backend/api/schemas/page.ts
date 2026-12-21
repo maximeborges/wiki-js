@@ -240,6 +240,16 @@ export async function registerSchemas(app: FastifyInstance): Promise<void> {
           'The same page in other locales, one entry per locale, as far as this requester may see them — a draft translation is not offered to a reader who could not open it. Empty for a page with no counterparts.',
         items: { $ref: 'PageLocaleRelation#' }
       },
+      pluginResolution: {
+        type: ['object', 'null'],
+        description:
+          'Set when this page is shown in place of one the requester could see nothing at, because a plugin said so (`page:resolve`, for a page view only): the plugin, the locale asked for, and what the plugin says about it -- which its interface element shows. Everything else in the answer is the page shown. Null otherwise.',
+        properties: {
+          plugin: { type: 'string' },
+          locale: { type: 'string' },
+          data: {}
+        }
+      },
       tags: { type: 'array', items: { type: 'string' } },
       toc: {
         type: 'array',

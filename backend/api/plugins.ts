@@ -1,15 +1,35 @@
 import type { FastifyRequest } from 'fastify'
 
+import { normalizePagePath } from '../helpers/common.ts'
 import { resolveLink } from '../helpers/pageLinks.ts'
-import { runValidators, type ActivePlugin, type PluginValidator } from '../helpers/plugins.ts'
+import {
+  runResolvers,
+  runValidators,
+  type ActivePlugin,
+  type PluginValidator
+} from '../helpers/plugins.ts'
 import type { NavigationItem, NavigationTargetPage } from '../models/navigation.ts'
 import type { TreeOrderBy } from '../models/tree.ts'
 import { mayKnowOfPage, mayOnPage, pagePermissionsFor, unpublishedFor } from './pages.ts'
 
 /**
- * The request half of plugins: the context a handler is handed, and asking the site's validators
- * before an action. The rules themselves are in `helpers/plugins.ts`.
+ * The request half of plugins: the context a handler is handed, the display-read rule, and the
+ * re-reading of what a transformer answers. The rules themselves are in `helpers/plugins.ts`.
  */
+
+/**
+ * Whether a request is a DISPLAY read: the interface drawing something for a reader -- a page view,
+ * the sidebar, the Browse menu -- which is the only kind of request transformers and queries run for.
+ *
+ * Said by the interface itself, with the `X-Wiki-Display: 1` header, rather than guessed from the
+ * route: the same route answers an editor, an export, the MCP server and every other API caller,
+ * and none of them may be handed anything a plugin changed. A caller sending the header gets exactly
+ * what a reader with its permissions would see, and nothing more -- everything a transformer answers
+ * is read again as that requester.
+ */
+export function isDisplayRead(req: FastifyRequest): boolean {
+  return req.headers['x-wiki-display'] === '1'
+}
 
 const log = { warn: (message: string) => WIKI.logger.warn(message) }
 
@@ -171,6 +191,57 @@ export function pluginContext(
         readableListedPages(req, siteId, locale, query)
     }
   })
+}
+
+/** Whether a locale is one the site offers, which every locale a plugin answers with must be. */
+function isActiveLocale(siteId: string, locale: unknown): locale is string {
+  return (
+    typeof locale === 'string' &&
+    (WIKI.sites[siteId]?.config?.locales?.active ?? []).includes(locale)
+  )
+}
+
+// ---------------------------------------------------------------------------------------------------
+// page:resolve
+// ---------------------------------------------------------------------------------------------------
+
+/**
+ * A page asked for in a display read that the requester may see nothing at: which page a plugin says
+ * to show instead, and what it says about it -- or null.
+ *
+ * The answer is a reference, `{ locale, path, data }`, which the caller reads exactly as it reads the
+ * page asked for: through `loadPage`, the publishing rule and `read:pages`. A plugin pointing at a page
+ * this requester may not see is answered as no plugin -- the same 404, the same bytes.
+ */
+export async function resolveMissingPage<P extends { path: string; locale: string }>(
+  req: FastifyRequest,
+  siteId: string,
+  asked: { locale: string; path: string },
+  loadPage: (locale: string, path: string) => Promise<P | null>,
+  visible: (page: P) => boolean
+): Promise<{ page: P; resolution: { plugin: string; locale: string; data: unknown } } | null> {
+  const active = WIKI.models.plugins.activeFor(siteId)
+  if (active.length < 1 || !isDisplayRead(req)) {
+    return null
+  }
+  const found = await runResolvers<{ locale: string; path: string; data?: unknown }>(
+    'page:resolve',
+    active,
+    { ...asked },
+    (entry) => pluginContext(req, siteId, asked.locale, entry),
+    log
+  )
+  if (!found || !isActiveLocale(siteId, found.value.locale)) {
+    return null
+  }
+  const page = await loadPage(found.value.locale, normalizePagePath(found.value.path ?? ''))
+  if (!page || !visible(page)) {
+    return null
+  }
+  return {
+    page,
+    resolution: { plugin: found.by, locale: asked.locale, data: found.value.data ?? null }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
