@@ -1,3 +1,24 @@
+## About this fork
+
+This is a fork of [requarks/wiki](https://github.com/requarks/wiki) (Wiki.js 3.x, branch `scarlett`)
+that adds a **plugin system prototype**, proposed upstream: features that live outside the core,
+loaded from a directory on the server (`pluginsPath` in config.yml), enabled and ordered per site
+under **Administration → Plugins**, and reloaded without a restart.
+
+- The plugin API is specified in [`dev/specs/plugins.md`](dev/specs/plugins.md).
+- The changes are on the `plugin-system` branch, on top of upstream's history; everything else is
+  upstream's. The fork tracks upstream releases and rebases the branch onto them.
+- Plugins are built in repositories of their own:
+  - [maximeborges/wiki-js-plugin-template](https://github.com/maximeborges/wiki-js-plugin-template)
+    — a template repository to start a plugin from;
+  - [maximeborges/wiki-js-plugin-locale-fallback](https://github.com/maximeborges/wiki-js-plugin-locale-fallback)
+    — shows the primary locale's page where a translation is missing, and lists untranslated pages
+    in the navigation;
+  - [maximeborges/wiki-js-plugin-sidebar-inline-folders](https://github.com/maximeborges/wiki-js-plugin-sidebar-inline-folders)
+    — folder entries in the sidebar open in place.
+
+---
+
 <div align="center">
 
 <picture>
