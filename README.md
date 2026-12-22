@@ -1,5 +1,25 @@
 ## About this fork
 
+> [!WARNING]
+> **Not production ready.** This fork is a demonstration of how a plugin system for Wiki.js could
+> work, built to discuss the idea with the Wiki.js maintainers. It is not an official Wiki.js release
+> and is not supported. Important pieces are missing:
+>
+> - **No sandbox.** Plugins run inside the server process with the same access as Wiki.js itself.
+>   The API is a contract, not a security boundary: only install plugins whose code you trust.
+> - **Only a handful of extension points.** A few hooks (`page:resolve`, `navigation:items`,
+>   `tree:browse`, `tree:pages`, validators and observers on page events) and three places in the
+>   interface. Most of Wiki.js cannot be extended yet.
+> - **No packaging or installation from the admin area.** A plugin is a folder on the server.
+> - **No dependency or conflict handling between plugins**, and nothing stops two plugins from
+>   claiming the same exclusive place, such as the sidebar.
+> - **Crawlers don't see plugin pages.** A page a plugin resolves exists in the page view only.
+> - **An unstable API.** Version 1 may change without notice or migration path.
+> - **Barely tested.** It runs on one small wiki; it has not been tested under load or with several
+>   server instances.
+> - **Rewritten history.** The `plugin-system` branch is rebased automatically onto upstream
+>   releases and force-pushed, so don't build on top of it expecting a stable history.
+
 This is a fork of [requarks/wiki](https://github.com/requarks/wiki) (Wiki.js 3.x, branch `scarlett`)
 that adds a **plugin system prototype**, proposed upstream: features that live outside the core,
 loaded from a directory on the server (`pluginsPath` in config.yml), enabled and ordered per site
