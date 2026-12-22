@@ -1,0 +1,111 @@
+# Keeps `plugin-system` rebased on the latest upstream release (requarks/wiki).
+#
+# Daily, or by hand with an optional upstream ref. Conflicts in generated files (lockfiles, the icon
+# bundle) are resolved by regenerating them; any other conflict, or a failing check, pushes nothing
+# and opens (or comments on) an `upstream-rebase` issue. A successful run tags the previous tip as
+# `backup/<date>-<target>` and closes that issue.
+#
+# Needs the secret UPSTREAM_REBASE_TOKEN: a fine-grained token on this repository with Contents,
+# Issues and Workflows read & write (GITHUB_TOKEN may not push upstream's workflow changes).
+
+name: Rebase on upstream
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Upstream ref to rebase onto (default: latest release tag)'
+        required: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency: upstream-rebase
+
+jobs:
+  rebase:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.UPSTREAM_REBASE_TOKEN }}
+      TARGET: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: plugin-system
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_REBASE_TOKEN }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.x
+
+      - name: Rebase
+        id: rebase
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/requarks/wiki.git
+          git fetch --quiet --tags upstream scarlett
+          target=${TARGET:-$(git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)}
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          if git merge-base --is-ancestor "$target" HEAD; then
+            echo "Already on $target"; exit 0
+          fi
+          echo "old=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          git rebase --onto "$target" "$(git merge-base HEAD upstream/scarlett)" && exit 0
+          # Only generated files may be resolved automatically: take upstream's, then regenerate.
+          while [ -d "$(git rev-parse --git-path rebase-merge)" ]; do
+            conflicts=$(git diff --name-only --diff-filter=U)
+            if echo "$conflicts" | grep -qvE '(^|/)package-lock\.json$|icons\.generated\.js$'; then
+              { echo "Conflict in \`$(git log -1 --format=%s REBASE_HEAD)\`:"; echo "$conflicts"; } > failure.txt
+              git rebase --abort; exit 1
+            fi
+            for f in $conflicts; do
+              git checkout --ours -- "$f"
+              case "$f" in
+                */package-lock.json) (cd "$(dirname "$f")" && npm install --package-lock-only --allow-remote=all) ;;
+                *icons.generated.js) (cd frontend && npm ci --allow-remote=all && npm run icons) ;;
+              esac
+              git add "$f"
+            done
+            GIT_EDITOR=true git rebase --continue || true
+          done
+
+      - name: Check
+        if: steps.rebase.outputs.old
+        run: |
+          check() { "$@" > out.txt 2>&1 || { { echo "\`$*\` failed:"; echo '```'; tail -n 40 out.txt; echo '```'; } > "$GITHUB_WORKSPACE/failure.txt"; exit 1; }; }
+          cd backend && check npm ci && check npm run typecheck && check npm test
+          check npx drizzle-kit check --dialect=postgresql --out=./db/migrations
+          cd ../frontend && check npm ci --allow-remote=all && check npm run build
+
+      - name: Push
+        if: steps.rebase.outputs.old
+        run: |
+          tag="backup/$(date -u +%F)-${{ steps.rebase.outputs.target }}"
+          git tag "$tag" "${{ steps.rebase.outputs.old }}"
+          git push --atomic --force-with-lease=plugin-system:${{ steps.rebase.outputs.old }} \
+            origin HEAD:plugin-system "$tag"
+
+      - name: Report failure
+        if: failure()
+        run: |
+          gh label create upstream-rebase --color D93F0B --force
+          # shellcheck disable=SC2016  # the backticks are Markdown, not command substitution
+          body=$(printf 'Rebase onto upstream `%s` stopped; nothing was pushed. [Run](%s)\n\n%s\n\nFix locally: rebase `plugin-system` onto `%s`, resolve, run the checks, push with `--force-with-lease`.' \
+            "${{ steps.rebase.outputs.target }}" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            "$(cat failure.txt 2>/dev/null || echo 'See the run log.')" "${{ steps.rebase.outputs.target }}")
+          issue=$(gh issue list --label upstream-rebase --state open --json number --jq '.[0].number')
+          if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
+          else gh issue create --title "Upstream rebase onto ${{ steps.rebase.outputs.target }} needs a hand" \
+            --label upstream-rebase --assignee "$GITHUB_REPOSITORY_OWNER" --body "$body"; fi
+
+      - name: Close issue
+        if: success()
+        run: |
+          for n in $(gh issue list --label upstream-rebase --state open --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Rebased onto ${{ steps.rebase.outputs.target }}."
+          done
